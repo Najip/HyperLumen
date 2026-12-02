@@ -44,6 +44,9 @@ public final class Prefs {
     public static final int GLASS_PARALLAX_DEF = 40;
     public static final String GLASS_3D = "glass_3d";              // gyro: thickness, reflection, shade
     public static final int GLASS_3D_DEF = 50;
+    public static final String GYRO_SENS = "gyro_sens";            // 0 = calm, 100 = very sensitive
+    public static final int GYRO_SENS_DEF = 50;
+    public static final String GYRO_GRAVITY = "gyro_gravity";      // light from real "up", no settling
     public static final String GLASS_TILT = "glass_tilt";          // edge light follows the gyro (default off)
 
     // Notifications (shade, heads-up, lock screen)

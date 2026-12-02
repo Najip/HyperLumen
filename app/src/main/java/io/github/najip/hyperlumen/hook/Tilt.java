@@ -74,7 +74,8 @@ final class Tilt implements SensorEventListener {
                 Report.put("glass.tilt", "on");
             }
             // ~30 updates a second, batched by the sensor hub when the CPU sleeps.
-            running = sm.registerListener(INSTANCE, sensor, 33_000, 100_000, MAIN);
+            // ~60 updates a second while glass is on screen (batched by the sensor hub otherwise).
+            running = sm.registerListener(INSTANCE, sensor, 16_000, 50_000, MAIN);
             if (running) MAIN.postDelayed(Tilt::checkIdle, IDLE_MS);
         } catch (Throwable t) {
             unavailable = true;
@@ -113,30 +114,45 @@ final class Tilt implements SensorEventListener {
     public void onSensorChanged(SensorEvent e) {
         SensorManager.getRotationMatrixFromVector(rot, e.values);
         SensorManager.getOrientation(rot, ori);
-        // roll: left/right tilt, pitch: towards/away from you. Both move the light, up to ~40°.
+        // roll: left/right tilt, pitch: towards/away from you.
         float roll = (float) Math.toDegrees(ori[2]), pitch = (float) Math.toDegrees(ori[1]);
-        float target = clamp(roll * 0.9f, -40f, 40f) + clamp((pitch + 45f) * 0.4f, -15f, 15f);
-        if (!Float.isNaN(baseRoll)) target = clamp((roll - baseRoll) * 3f + (pitch - basePitch) * 1.5f, -70f, 70f);
-        offset += (target - offset) * 0.25f;       // smoothing: no jitter from the sensor
-        // 3D glass: how far the phone is tilted from the way you've been holding it. The resting
-        // position follows slowly, so held still it settles back to the centre (like iOS's
-        // parallax wallpaper), and only movement shows.
-        if (Float.isNaN(baseRoll)) {
-            baseRoll = roll;
-            basePitch = pitch;
+        // Sensitivity: full effect at 30 degrees of tilt (0) down to 5 degrees (100); more
+        // sensitive also means less smoothing, so it follows the hand with no lag.
+        float full = 30f - 25f * Conf.gyroSens;
+        float follow = 0.3f + 0.6f * Conf.gyroSens;
+        float nx, ny, target;
+        if (Conf.gyroGravity) {
+            // Follow gravity: the light comes from the real "up" (sky), the depth follows how the
+            // phone is actually held. Nothing settles back: it is the phone's real attitude.
+            // World up seen in the phone's own axes = third row of the rotation matrix.
+            float upX = rot[6], upY = rot[7], upZ = rot[8];
+            float g = (float) Math.toDegrees(Math.atan2(upY, upX));     // 90 = up the screen
+            target = g - 90f;
+            float k = (float) Math.sin(Math.toRadians(full));
+            nx = clamp(upX / k, -1f, 1f);
+            ny = clamp((upZ - 0.64f) / k, -1f, 1f);                       // 0.64: usual holding angle
+        } else {
+            // Relative to how you've been holding it: the resting position follows over ~5 s,
+            // so held still it settles back to the centre (like iOS's parallax wallpaper).
+            if (Float.isNaN(baseRoll)) {
+                baseRoll = roll;
+                basePitch = pitch;
+            }
+            baseRoll += (roll - baseRoll) * 0.006f;
+            basePitch += (pitch - basePitch) * 0.006f;
+            target = clamp((roll - baseRoll) * 3f + (pitch - basePitch) * 1.5f, -70f, 70f);
+            nx = clamp((roll - baseRoll) / full, -1f, 1f);
+            ny = clamp((pitch - basePitch) / full, -1f, 1f);
         }
-        // ~5 s to settle; full effect at 15 degrees of tilt.
-        baseRoll += (roll - baseRoll) * 0.006f;
-        basePitch += (pitch - basePitch) * 0.006f;
-        float nx = clamp((roll - baseRoll) / 15f, -1f, 1f), ny = clamp((pitch - basePitch) / 15f, -1f, 1f);
-        tx += (nx - tx) * 0.3f;
-        ty += (ny - ty) * 0.3f;
-        boolean moved3d = Math.abs(tx - drawnTx) > 0.02f || Math.abs(ty - drawnTy) > 0.02f;
+        offset += (target - offset) * follow;
+        tx += (nx - tx) * follow;
+        ty += (ny - ty) * follow;
+        boolean moved3d = Math.abs(tx - drawnTx) > 0.01f || Math.abs(ty - drawnTy) > 0.01f;
         if (moved3d) {
             drawnTx = tx;
             drawnTy = ty;
         }
-        if (Math.abs(offset - drawnOffset) > 0.8f || moved3d) {
+        if (Math.abs(offset - drawnOffset) > 0.5f || moved3d) {
             drawnOffset = offset;
             GlassLayer.lightChanged();
             Highlight.lightChanged(false);

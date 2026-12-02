@@ -111,6 +111,9 @@ public final class SettingsActivity extends Activity {
         glass.addView(slider("3D bevel", Prefs.GLASS_3D, Prefs.GLASS_3D_DEF, 0, 100, ""));
         glass.addView(label(null, "Embossed edge: bright on the lit side, shaded on the other, so the glass looks thick. Works without the gyro. 0 = flat."));
         glass.addView(toggle("Gyro 3D glass", "The glass reacts to moving the phone: the light and bevel turn, a reflection glides and the scene shifts in depth. Settles back a few seconds after you hold still. The sensor runs only while glass is on screen (launcher: Premium only).", Prefs.GLASS_TILT, false));
+        glass.addView(slider("Gyro sensitivity", Prefs.GYRO_SENS, Prefs.GYRO_SENS_DEF, 0, 100, ""));
+        glass.addView(label(null, "How little tilt gives the full effect, and how directly it follows your hand. 100 = tiny movements, no lag."));
+        glass.addView(toggle("Follow gravity", "Light always comes from the real sky and depth follows how you actually hold the phone, live, never settling back. Off: reacts to movement and settles when you hold still.", Prefs.GYRO_GRAVITY, false));
         glass.addView(slider("Parallax", Prefs.GLASS_PARALLAX, Prefs.GLASS_PARALLAX_DEF, 0, 100, ""));
         glass.addView(label(null, "How much what's behind shifts under the glass as you tilt (depth). 0 = off."));
 
