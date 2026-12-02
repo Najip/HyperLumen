@@ -74,7 +74,13 @@ final class GlassLayer {
             + "  if (clear > 0.5) { return half4(half3(tap(xy) * inside), half(inside)); }\n"
             // Smooth outward normal: corners blend into the sides across the lens band.
             + "  float2 g = max(q + float2(lens), float2(0.0001));\n"
-            + "  float2 n = normalize(g) * sign(p);\n"
+            + "  float2 nEdge = normalize(g) * sign(p);\n"
+            // Deep inside, that normal snaps to 4 diagonals (one per quarter), which drew a
+            // cross on the tiles once the light reached inward. Blend to a smooth, dome-like
+            // normal away from the rim.
+            + "  float2 nIn = p / max(hs * hs, float2(1.0));\n"
+            + "  nIn = nIn / max(length(nIn), 0.00001);\n"
+            + "  float2 n = normalize(mix(nEdge, nIn, smoothstep(0.0, lens * 1.5, -d)) + float2(0.00001));\n"
             + "  float t = clamp(-d / max(lens, 1.0), 0.0, 1.0);\n"
             + "  float bend = (1.0 - t) * (1.0 - t);\n"
             + "  float mag = 0.008 + 0.05 * press;\n"
@@ -104,8 +110,11 @@ final class GlassLayer {
             // gathering into a soft hotspot where the rim faces the light, and a faint reflection
             // on the far side.
             + "  float dd = max(-d, 0.0);\n"
-            + "  float soft = exp(-dd / max(edgew * 1.8, 1.0));\n"
-            + "  float wide = exp(-dd / max(edgew * 5.0, 1.0));\n"
+            // Kept to the rim zone whatever the edge width setting.
+            + "  float rimZone = 1.0 - smoothstep(lens * 0.7, lens * 1.4, dd);\n"
+            + "  float ew = min(edgew, lens * 0.5);\n"
+            + "  float soft = exp(-dd / max(ew * 1.8, 1.0)) * rimZone;\n"
+            + "  float wide = exp(-dd / max(ew * 4.0, 1.0)) * rimZone;\n"
             + "  float fa = max(facing, 0.0);\n"
             + "  float fb = max(-facing, 0.0);\n"
             + "  float glint = soft * (0.10 + 0.55 * pow(fa, 2.0)) + wide * 0.30 * pow(fa, 6.0) + soft * 0.22 * pow(fb, 3.0);\n"

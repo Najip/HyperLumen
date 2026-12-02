@@ -180,6 +180,11 @@ final class Tilt implements SensorEventListener {
             Highlight.lightChanged(false);
         }
         long now = SystemClock.uptimeMillis();
+        if (now - reportTime > 3000) {          // Diagnostics: is the sensor feeding the glass?
+            reportTime = now;
+            Report.put("glass.tilt_now", String.format(java.util.Locale.ROOT, "x %.2f y %.2f light %+.0f deg (%s)",
+                    tx, ty, offset, Conf.gyroGravity ? "gravity" : "relative"));
+        }
         // HyperOS's native edge needs a call per view: only a few times a second, on real change.
         if (angleDiff(offset, strokeOffset) > 4f && now - strokeTime > 250) {
             strokeOffset = offset;
@@ -193,6 +198,7 @@ final class Tilt implements SensorEventListener {
     }
 
     private static float lvx = 1f, lvy;
+    private static long reportTime;
 
     /** Shortest difference between two angles in degrees (0..180). */
     private static float angleDiff(float a, float b) {
