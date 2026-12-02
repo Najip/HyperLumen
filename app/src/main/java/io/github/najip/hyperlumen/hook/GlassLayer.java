@@ -57,6 +57,7 @@ final class GlassLayer {
             + "uniform float clear;\n"         // test mode: 1 = plain window onto the backdrop
             + "uniform float2 tilt;\n"         // phone tilt -1..1 (gyro), 0 = straight
             + "uniform float para;\n"          // parallax depth (px at full tilt)
+            + "uniform float2 ptilt;\n"        // parallax's own (smoothed, maybe flipped) tilt
             + "uniform float thick;\n"         // 3D strength 0..1: thickness, moving reflection, shade
             + "uniform float dark;\n"          // darkened outline (divider between cards)
             + "float2 tcoord(float2 s) { return float2(dot(mx, float3(s, 1.0)), dot(my, float3(s, 1.0))); }\n"
@@ -80,7 +81,7 @@ final class GlassLayer {
             // 3D: the scene sits below the glass (parallax), and the rim is thicker on the side
             // the phone tilts towards, like a slab of glass seen at an angle.
             + "  float side = dot(n, tilt);\n"
-            + "  float2 s = c + p * (1.0 - mag) + n * (refr * bend * (1.0 + 0.8 * thick * side)) - tilt * para;\n"
+            + "  float2 s = c + p * (1.0 - mag) + n * (refr * bend * (1.0 + 0.8 * thick * side)) - ptilt * para;\n"
             + "  float3 col;\n"
             + "  if (chroma > 0.0) {\n"
             + "    float2 o = n * (refr * bend * chroma * 0.3);\n"
@@ -248,7 +249,9 @@ final class GlassLayer {
             shader.setFloatUniform("clear", Conf.glassTest ? 1f : 0f);
             float tX = Tilt.tiltX(), tY = Tilt.tiltY();
             shader.setFloatUniform("tilt", tX, tY);
-            shader.setFloatUniform("para", 40f * dp * Conf.parallax);
+            shader.setFloatUniform("para", Conf.parallaxOn ? 40f * dp * Conf.parallax : 0f);
+            float flip = Conf.parallaxFlip ? -1f : 1f;
+            shader.setFloatUniform("ptilt", flip * Tilt.parX(), flip * Tilt.parY());
             shader.setFloatUniform("thick", Conf.depth3d);
             shader.setFloatUniform("dark", style == 2 ? 0.35f : 0f);
             if (style == 1) {

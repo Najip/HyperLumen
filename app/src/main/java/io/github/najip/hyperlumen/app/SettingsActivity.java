@@ -114,8 +114,11 @@ public final class SettingsActivity extends Activity {
         glass.addView(slider("Gyro sensitivity", Prefs.GYRO_SENS, Prefs.GYRO_SENS_DEF, 0, 100, ""));
         glass.addView(label(null, "How little tilt gives the full effect, and how directly it follows your hand. 100 = tiny movements, no lag."));
         glass.addView(toggle("Follow gravity", "Light always comes from the real sky and depth follows how you actually hold the phone, live, never settling back. Off: reacts to movement and settles when you hold still.", Prefs.GYRO_GRAVITY, false));
-        glass.addView(slider("Parallax", Prefs.GLASS_PARALLAX, Prefs.GLASS_PARALLAX_DEF, 0, 100, ""));
-        glass.addView(label(null, "How much what's behind shifts under the glass as you tilt (depth). 0 = off."));
+        glass.addView(toggle("Parallax", "What's behind shifts under the glass as you tilt, so the glass seems to float above it.", Prefs.PARALLAX_ON, true));
+        glass.addView(slider("Parallax amount", Prefs.GLASS_PARALLAX, Prefs.GLASS_PARALLAX_DEF, 0, 100, ""));
+        glass.addView(slider("Parallax smoothness", Prefs.PARALLAX_SMOOTH, Prefs.PARALLAX_SMOOTH_DEF, 0, 100, ""));
+        glass.addView(label(null, "0 = follows your hand instantly, 100 = floats behind it slowly."));
+        glass.addView(toggle("Flip parallax direction", "Off: the scene moves against the tilt (looking through glass). On: it moves with the tilt.", Prefs.PARALLAX_FLIP, false));
 
 
         glass.addView(toggle("Live glass", "Videos and apps keep moving behind control center and the shade: what's behind is re-captured while a panel is open (rate below). Uses more battery while open. Protected video (Netflix etc.) shows black.", Prefs.GLASS_LIVE, false));

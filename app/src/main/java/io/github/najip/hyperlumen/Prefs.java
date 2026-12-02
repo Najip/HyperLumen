@@ -42,6 +42,10 @@ public final class Prefs {
     public static final int GLASS_RES_DEF = 30;
     public static final String GLASS_PARALLAX = "glass_parallax";  // gyro: scene shifts under the glass
     public static final int GLASS_PARALLAX_DEF = 40;
+    public static final String PARALLAX_ON = "parallax_on";
+    public static final String PARALLAX_FLIP = "parallax_flip";    // move with the tilt, not against
+    public static final String PARALLAX_SMOOTH = "parallax_smooth"; // 0 = instant, 100 = floaty
+    public static final int PARALLAX_SMOOTH_DEF = 30;
     public static final String GLASS_3D = "glass_3d";              // gyro: thickness, reflection, shade
     public static final int GLASS_3D_DEF = 50;
     public static final String GYRO_SENS = "gyro_sens";            // 0 = calm, 100 = very sensitive

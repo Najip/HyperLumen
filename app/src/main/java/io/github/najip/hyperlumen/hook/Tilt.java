@@ -34,7 +34,17 @@ final class Tilt implements SensorEventListener {
 
     /** Tilt for 3D glass, -1..1 each: x = left/right, y = towards/away from you. 0 when off. */
     static volatile float tx, ty;
-    private static float drawnTx, drawnTy, baseRoll = Float.NaN, basePitch = Float.NaN;
+    private static float drawnTx, drawnTy, drawnPx, drawnPy, baseRoll = Float.NaN, basePitch = Float.NaN;
+
+    private static volatile float px, py;
+
+    static float parX() {
+        return enabled() ? px : 0f;
+    }
+
+    static float parY() {
+        return enabled() ? py : 0f;
+    }
 
     static float tiltX() {
         return enabled() ? tx : 0f;
@@ -147,10 +157,17 @@ final class Tilt implements SensorEventListener {
         offset += (target - offset) * follow;
         tx += (nx - tx) * follow;
         ty += (ny - ty) * follow;
-        boolean moved3d = Math.abs(tx - drawnTx) > 0.01f || Math.abs(ty - drawnTy) > 0.01f;
+        // Parallax has its own smoothness: 0 = follows instantly, 100 = floats behind slowly.
+        float pf = 1f - 0.95f * Conf.parallaxSmooth;
+        px += (tx - px) * pf;
+        py += (ty - py) * pf;
+        boolean moved3d = Math.abs(tx - drawnTx) > 0.01f || Math.abs(ty - drawnTy) > 0.01f
+                || Math.abs(px - drawnPx) > 0.01f || Math.abs(py - drawnPy) > 0.01f;
         if (moved3d) {
             drawnTx = tx;
             drawnTy = ty;
+            drawnPx = px;
+            drawnPy = py;
         }
         if (Math.abs(offset - drawnOffset) > 0.5f || moved3d) {
             drawnOffset = offset;

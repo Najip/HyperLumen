@@ -28,8 +28,8 @@ final class Conf {
     static volatile float notifK = .7f, ccK = .8f, homeK = .7f;
     static volatile float speed = 1.1f, bounce = .15f;
     static volatile boolean glass = true, tilt = false, island = false, glassTest = false, glassLive = false;
-    static volatile float clarity = .85f, lens = .5f, resolution = .3f, parallax = .4f, depth3d = .5f, gyroSens = .5f;
-    static volatile boolean gyroGravity = false;
+    static volatile float clarity = .85f, lens = .5f, resolution = .3f, parallax = .4f, depth3d = .5f, gyroSens = .5f, parallaxSmooth = .3f;
+    static volatile boolean gyroGravity = false, parallaxOn = true, parallaxFlip = false;
     static volatile int liveFps = 5;
 
     private static SharedPreferences sp;
@@ -93,6 +93,9 @@ final class Conf {
             depth3d = clamp(p.getInt(Prefs.GLASS_3D, Prefs.GLASS_3D_DEF), 0, 100) / 100f;
             gyroSens = clamp(p.getInt(Prefs.GYRO_SENS, Prefs.GYRO_SENS_DEF), 0, 100) / 100f;
             gyroGravity = p.getBoolean(Prefs.GYRO_GRAVITY, false);
+            parallaxOn = p.getBoolean(Prefs.PARALLAX_ON, true);
+            parallaxFlip = p.getBoolean(Prefs.PARALLAX_FLIP, false);
+            parallaxSmooth = clamp(p.getInt(Prefs.PARALLAX_SMOOTH, Prefs.PARALLAX_SMOOTH_DEF), 0, 100) / 100f;
         } catch (Throwable t) {
             Report.error("settings", t);
         }
