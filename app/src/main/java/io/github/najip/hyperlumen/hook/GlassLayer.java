@@ -109,8 +109,14 @@ final class GlassLayer {
             // shade along the rim facing away from it: volume.
             + "  float2 rc = c - tilt * hs * 0.9;\n"
             + "  float rd = length((xy - rc) / max(hs, float2(1.0)));\n"
-            + "  col += thick * spec * 0.10 * (1.0 - smoothstep(0.0, 0.9, rd));\n"
-            + "  col *= 1.0 - thick * 0.22 * bend * max(side, 0.0);\n"
+            + "  col += thick * spec * 0.12 * (1.0 - smoothstep(0.0, 0.9, rd));\n"
+            // Bevel / emboss (always, gyro or not): across the lens band the rim facing the
+            // light is brighter, the opposite rim darker, so the glass reads as a thick slab.
+            // With the gyro the light turns, so the bevel's light and shade move round the edge.
+            + "  float bev = smoothstep(0.0, 1.0, bend);\n"
+            + "  col += thick * 0.32 * bev * max(facing, 0.0);\n"
+            + "  col *= 1.0 - thick * 0.34 * bev * max(-facing, 0.0);\n"
+            + "  col *= 1.0 - thick * 0.18 * bend * max(side, 0.0);\n"
             // Switched on: the theme's colour fills the glass (keeps text readable), the lens
             // band keeps a little of the refraction so it still reads as glass.
             + "  col = mix(col, tint.rgb, tint.a * (1.0 - 0.35 * bend));\n"
@@ -242,7 +248,7 @@ final class GlassLayer {
             shader.setFloatUniform("clear", Conf.glassTest ? 1f : 0f);
             float tX = Tilt.tiltX(), tY = Tilt.tiltY();
             shader.setFloatUniform("tilt", tX, tY);
-            shader.setFloatUniform("para", 14f * dp * Conf.parallax);
+            shader.setFloatUniform("para", 40f * dp * Conf.parallax);
             shader.setFloatUniform("thick", Conf.depth3d);
             shader.setFloatUniform("dark", style == 2 ? 0.35f : 0f);
             if (style == 1) {

@@ -116,6 +116,7 @@ final class Tilt implements SensorEventListener {
         // roll: left/right tilt, pitch: towards/away from you. Both move the light, up to ~40°.
         float roll = (float) Math.toDegrees(ori[2]), pitch = (float) Math.toDegrees(ori[1]);
         float target = clamp(roll * 0.9f, -40f, 40f) + clamp((pitch + 45f) * 0.4f, -15f, 15f);
+        if (!Float.isNaN(baseRoll)) target = clamp((roll - baseRoll) * 3f + (pitch - basePitch) * 1.5f, -70f, 70f);
         offset += (target - offset) * 0.25f;       // smoothing: no jitter from the sensor
         // 3D glass: how far the phone is tilted from the way you've been holding it. The resting
         // position follows slowly, so held still it settles back to the centre (like iOS's
@@ -124,9 +125,10 @@ final class Tilt implements SensorEventListener {
             baseRoll = roll;
             basePitch = pitch;
         }
-        baseRoll += (roll - baseRoll) * 0.015f;
-        basePitch += (pitch - basePitch) * 0.015f;
-        float nx = clamp((roll - baseRoll) / 25f, -1f, 1f), ny = clamp((pitch - basePitch) / 25f, -1f, 1f);
+        // ~5 s to settle; full effect at 15 degrees of tilt.
+        baseRoll += (roll - baseRoll) * 0.006f;
+        basePitch += (pitch - basePitch) * 0.006f;
+        float nx = clamp((roll - baseRoll) / 15f, -1f, 1f), ny = clamp((pitch - basePitch) / 15f, -1f, 1f);
         tx += (nx - tx) * 0.3f;
         ty += (ny - ty) * 0.3f;
         boolean moved3d = Math.abs(tx - drawnTx) > 0.02f || Math.abs(ty - drawnTy) > 0.02f;
