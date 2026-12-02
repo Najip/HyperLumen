@@ -1,0 +1,56 @@
+# HyperLumen
+
+LSPosed module for **HyperOS 3** (Android 15/16): highlight edges, glass sheen and smoother
+app motion, built to stay light on the battery.
+
+Made for a Xiaomi 14T Pro, but it checks what the ROM supports at runtime and reports it.
+
+## Features
+
+| Where | What |
+| --- | --- |
+| Notifications, heads-up, lock screen | Lit highlight rim on every card (keeps grouped cards' corners) |
+| Control center | HyperOS highlight edge on every glass tile, not just some |
+| Launcher | Highlight on folder icons, optional dock background |
+| Launcher motion | Faster / bouncier app open and close (retunes HyperOS's own springs) |
+
+### Quality tiers
+
+- **Efficient**: HyperOS's own native stroke (drawn by the system, free). Where the ROM has none,
+  a plain gradient line.
+- **Balanced** (default): adds a GPU-shaded rim light and a soft sheen (AGSL).
+- **Premium**: stronger sheen and a glow that follows your finger on tiles and folders.
+
+No tier captures the screen behind the glass, so none of them cost what full liquid glass does.
+
+## Install
+
+Needs LSPosed with the modern Xposed API (API 101 or newer).
+
+1. Download the APK from the latest run in the **Actions** tab (artifact `HyperLumen-apk`).
+2. Install it and enable **HyperLumen** in LSPosed. The scopes (System UI, System UI plugin,
+   System launcher) are set by the module.
+3. Open HyperLumen and tap **Restart System UI** and **Restart launcher** (needs root).
+   After that, settings apply live through LSPosed.
+
+## How it stays fast
+
+- HyperOS's own highlight edge is used first (drawn by the system compositor).
+- Our AGSL rim only shades a thin ring along the edge, and never captures the screen.
+- Hooks use LSPosed's modern API; small HyperOS helpers that ART inlines are deoptimized
+  so hooks aren't skipped.
+- If Xiaomi moves a class in a ROM update, DexKit finds it by its contents. The result is
+  cached, so the search only runs once per update.
+
+## If something doesn't work
+
+Open HyperLumen, then **Diagnostics → Copy**, and include the LSPosed log (filter `HyperLumen`).
+Each feature turns itself off if its hook isn't found, so System UI keeps working as stock.
+
+## Build
+
+Every push builds with GitHub Actions on my own PC (self-hosted runner), or on a GitHub
+runner when the PC is offline or busy. A manual run (**Actions → Build → Run workflow**) has a
+box to untick for a GitHub runner. See the top of `.github/workflows/build.yml` for secrets.
+
+Locally: `./gradlew assembleRelease` (Android SDK 35, JDK 17).

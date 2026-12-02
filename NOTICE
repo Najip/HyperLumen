@@ -1,0 +1,19 @@
+HyperLumen
+Copyright 2026 Najip Ali Munajat
+
+The HyperOS 3 hook points used here (control center material and bloom-stroke helpers,
+NotificationBackgroundView fields, launcher folder icon and spring parameter classes, and the
+setMiBloomStroke parameter layout) were found by studying HyperSpring
+(https://github.com/olilio3/HyperSpring), Copyright 2026 HyperSpring contributors,
+licensed under the Apache License, Version 2.0. The app open/close spring tuning in
+MotionHook.java follows the approach of HyperSpring's Springs.java. The control center blend
+blur hook and the screen-capture call in Backdrop.java (captureDisplay with our own window and
+Xiaomi's shade layers left out) follow HyperSpring's CcGlass.java.
+
+This product includes libxposed/service (https://github.com/libxposed/service), vendored
+unmodified in third_party/libxposed-service, licensed under the Apache License, Version 2.0.
+
+This product uses DexKit (https://github.com/LuckyPray/DexKit), Copyright LuckyPray,
+licensed under the Apache License, Version 2.0.
+
+No code from HyperLight (closed source) is used.

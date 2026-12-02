@@ -1,0 +1,112 @@
+package io.github.najip.hyperlumen.hook;
+
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import io.github.najip.hyperlumen.Prefs;
+
+/**
+ * Live settings inside SystemUI and the launcher.
+ *
+ * They come from LSPosed's remote preferences: the settings app writes them through the
+ * LSPosed service, and LSPosed pushes every change to the hooked processes, which get an
+ * OnSharedPreferenceChangeListener call. No files, no broadcasts, no restart needed.
+ *
+ * Values are plain volatile fields so draw code can read them every frame for free.
+ */
+final class Conf {
+    static volatile boolean master = true;
+    static volatile int tier = Prefs.TIER_DEF;
+    static volatile float strokeWidth = 1f;          // multiplier of 1 dp
+    static volatile float angle = Prefs.STROKE_ANGLE_DEF;
+
+    static volatile boolean notif = true, cc = true, folder = true, dock = false, motion = true;
+    static volatile float notifK = .7f, ccK = .8f, homeK = .7f;
+    static volatile float speed = 1.1f, bounce = .15f;
+    static volatile boolean glass = true, tilt = false, island = false, glassTest = false, glassLive = false;
+    static volatile float clarity = .85f, lens = .5f, resolution = .3f;
+    static volatile int liveFps = 5;
+
+    private static SharedPreferences sp;
+    private static final List<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+
+    // Kept in a field: SharedPreferences only holds listeners weakly.
+    private static final SharedPreferences.OnSharedPreferenceChangeListener CHANGED = (p, key) -> {
+        read();
+        for (final Runnable r : LISTENERS) {
+            MAIN.post(() -> {
+                try {
+                    r.run();
+                } catch (Throwable t) {
+                    Report.error("reload", t);
+                }
+            });
+        }
+    };
+
+    static synchronized void init() {
+        if (sp != null) return;
+        try {
+            sp = X.x.getRemotePreferences(Prefs.FILE);
+            sp.registerOnSharedPreferenceChangeListener(CHANGED);
+            read();
+            Report.put("prefs", "remote, " + sp.getAll().size() + " keys");
+        } catch (Throwable t) {
+            Report.error("remote preferences", t);
+        }
+    }
+
+    private static void read() {
+        SharedPreferences p = sp;
+        if (p == null) return;
+        try {
+            master = p.getBoolean(Prefs.MASTER, true);
+            tier = clamp(p.getInt(Prefs.TIER, Prefs.TIER_DEF), 0, 2);
+            strokeWidth = clamp(p.getInt(Prefs.STROKE_WIDTH, Prefs.STROKE_WIDTH_DEF), 40, 250) / 100f;
+            angle = clamp(p.getInt(Prefs.STROKE_ANGLE, Prefs.STROKE_ANGLE_DEF), 0, 359);
+            notif = p.getBoolean(Prefs.NOTIF_ON, true);
+            notifK = clamp(p.getInt(Prefs.NOTIF_STRENGTH, Prefs.NOTIF_STRENGTH_DEF), 0, 100) / 100f;
+            cc = p.getBoolean(Prefs.CC_ON, true);
+            ccK = clamp(p.getInt(Prefs.CC_STRENGTH, Prefs.CC_STRENGTH_DEF), 0, 100) / 100f;
+            folder = p.getBoolean(Prefs.FOLDER_ON, true);
+            dock = p.getBoolean(Prefs.DOCK_ON, false);
+            homeK = clamp(p.getInt(Prefs.HOME_STRENGTH, Prefs.HOME_STRENGTH_DEF), 0, 100) / 100f;
+            motion = p.getBoolean(Prefs.MOTION_ON, true);
+            speed = clamp(p.getInt(Prefs.MOTION_SPEED, Prefs.MOTION_SPEED_DEF), 60, 180) / 100f;
+            bounce = clamp(p.getInt(Prefs.MOTION_BOUNCE, Prefs.MOTION_BOUNCE_DEF), 0, 60) / 100f;
+            glass = p.getBoolean(Prefs.GLASS_ON, true);
+            clarity = clamp(p.getInt(Prefs.GLASS_CLARITY, Prefs.GLASS_CLARITY_DEF), 0, 100) / 100f;
+            lens = clamp(p.getInt(Prefs.GLASS_LENS, Prefs.GLASS_LENS_DEF), 0, 100) / 100f;
+            tilt = p.getBoolean(Prefs.GLASS_TILT, false);
+            island = p.getBoolean(Prefs.ISLAND_ON, false);
+            glassTest = p.getBoolean(Prefs.GLASS_TEST, false);
+            glassLive = p.getBoolean(Prefs.GLASS_LIVE, false);
+            liveFps = clamp(p.getInt(Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF), 1, 60);
+            resolution = clamp(p.getInt(Prefs.GLASS_RES, Prefs.GLASS_RES_DEF), 10, 50) / 100f;
+        } catch (Throwable t) {
+            Report.error("settings", t);
+        }
+    }
+
+    /** Liquid glass is drawn at all (tier, master switch and its own switch). */
+    static boolean glassOn() {
+        return master && glass && tier >= 1;
+    }
+
+    /** Run r (on the main thread) every time settings change. */
+    static void onChange(Runnable r) {
+        LISTENERS.add(r);
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        return Math.max(lo, Math.min(hi, v));
+    }
+
+    private Conf() {
+    }
+}

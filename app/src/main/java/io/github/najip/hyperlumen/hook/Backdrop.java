@@ -1,0 +1,629 @@
+package io.github.najip.hyperlumen.hook;
+
+import android.app.WallpaperManager;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapShader;
+import android.graphics.Canvas;
+import android.graphics.ColorSpace;
+import android.graphics.HardwareRenderer;
+import android.graphics.PixelFormat;
+import android.graphics.RecordingCanvas;
+import android.graphics.Rect;
+import android.graphics.RenderEffect;
+import android.graphics.RenderNode;
+import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
+import android.hardware.HardwareBuffer;
+import android.media.Image;
+import android.media.ImageReader;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.view.SurfaceControl;
+import android.view.View;
+import android.view.ViewParent;
+
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.WeakHashMap;
+
+/**
+ * What is behind the glass, as a small GPU texture.
+ *
+ * SystemUI (control center, notification shade, lock screen): one screenshot of the display
+ * taken as the panel opens. The app or wallpaper behind it doesn't move while the panel is
+ * open, so one picture serves every frame of the session.
+ *
+ * Never retaken while the panel shows: on HyperOS 3 control center and the shade share the
+ * NotificationShade window, which screenshots don't leave out (not by surface, not by name).
+ * A picture taken then contains the panel, and tiles showing copies of themselves follow every
+ * move. That is also why there is no live refresh behind playing video.
+ *
+ * Launcher: the wallpaper (that is what is behind the dock and folders), loaded once and again
+ * only when the wallpaper changes.
+ *
+ * Cost: the screenshot is taken at a fraction of the screen size (frameScale) and blurred on the
+ * GPU (RenderEffect into an ImageReader), so no pixel ever goes through the CPU. The result stays
+ * a hardware bitmap that the glass shader samples directly.
+ */
+final class Backdrop {
+    static final class Tex {
+        final BitmapShader shader;
+        final float scale;          // texture px per screen px
+        final WeakReference<View> root;
+        final int width, height;
+        final long time = SystemClock.uptimeMillis();
+
+        Tex(Bitmap b, float scale, View root) {
+            this.shader = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            this.shader.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
+            this.scale = scale;
+            this.root = new WeakReference<>(root);
+            this.width = b.getWidth();
+            this.height = b.getHeight();
+        }
+    }
+
+    /** The launcher draws over its wallpaper, so it never needs a screenshot. */
+    static volatile boolean wallpaperMode;
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static Handler worker;
+
+    // SystemUI state (main thread only)
+    /** One picture per window (control center, shade, island): they don't overwrite each other. */
+    private static final Map<View, Tex> TEX = new WeakHashMap<>();
+    private static final Map<View, Long> SEEN = new WeakHashMap<>();
+    private static final Map<View, Boolean> STALE = new WeakHashMap<>();
+    private static boolean inFlight;
+    private static final java.util.ArrayList<WeakReference<View>> PENDING = new java.util.ArrayList<>();
+    private static int fails;
+    private static boolean broken, reported;
+
+    private static boolean wallListening;
+
+    private static int reopens;
+
+    /** Backdrop for host's window, or null (not ready yet / not available). Main thread. */
+    static Tex get(View host) {
+        if (wallpaperMode) return wallpaper(host);
+        // Lock screen: what's behind is the lock wallpaper, already loaded. No screenshot, no wait.
+        if (onKeyguard(host)) {
+            Tex lock = slot(LOCK, host.getContext());
+            if (lock != null) return lock;
+        }
+        if (broken) return null;
+        View root = host.getRootView();
+        if (root == null) return null;
+        long now = SystemClock.uptimeMillis();
+        Long last = SEEN.put(root, now);
+        Tex t = TEX.get(root);
+        if (STALE.remove(root) != null) {
+            // The window was hidden and shown again: whatever we had may be another app.
+            TEX.remove(root);
+            request(root);
+            return null;
+        }
+        if (!small(root)) lastPanel = new WeakReference<>(root);
+        if (t == null) {
+            request(root);       // very first time only; afterwards pictures come from panelOpening
+            return null;
+        }
+        return t;
+    }
+
+    /** Window visibility changed (see GlassLayer): a hidden window's picture is stale. */
+    static void windowHidden(View root) {
+        STALE.put(root, Boolean.TRUE);
+        TEX.remove(root);                 // free it; the panel is gone
+    }
+
+    private static void request(View root) {
+        if (inFlight) {
+            for (WeakReference<View> r : PENDING) if (r.get() == root) return;
+            PENDING.add(new WeakReference<>(root));
+            return;
+        }
+        final SurfaceControl own = surfaceOf(root);
+        if (own == null) return;          // without excluding ourselves we'd capture the glass itself
+        inFlight = true;
+        final WeakReference<View> rootRef = new WeakReference<>(root);
+        final String[] names = skipNames(root);
+        final java.io.File cacheDir = root.getContext().getCacheDir();
+        final int display = root.getDisplay() != null ? root.getDisplay().getDisplayId() : 0;
+        final DisplayMetrics dm = root.getResources().getDisplayMetrics();
+        final float frame = Conf.resolution;
+        final float blurPx = blurDp() * dm.density * frame;
+        worker().post(() -> {
+            long t0 = SystemClock.uptimeMillis();
+            Bitmap tex = null;
+            Throwable err = null;
+            try {
+                Bitmap shot = screenshot(display, own, frame, names);
+                if (shot != null) {
+                    tex = blurLive(shot, blurPx);
+                    long nowMs = SystemClock.uptimeMillis();
+                    if (nowMs - lastDebug > 2000) {      // live mode: not every picture
+                        lastDebug = nowMs;
+                        saveDebug(shot, cacheDir);
+                    }
+                }
+            } catch (Throwable t) {
+                err = t;
+            }
+            final Bitmap result = tex;
+            final Throwable error = err;
+            final long ms = SystemClock.uptimeMillis() - t0;
+            MAIN.post(() -> done(rootRef, result, frame, error, ms));
+        });
+    }
+
+    private static void done(WeakReference<View> rootRef, Bitmap tex, float frame, Throwable err, long ms) {
+        inFlight = false;
+        View root = rootRef.get();
+        if (tex == null) {
+            if (err != null) Report.error("glass capture", err);
+            if (++fails >= 5) {
+                broken = true;
+                Report.put("glass.capture", "off after 5 failures (see err.glass capture)");
+            }
+        } else {
+            fails = 0;
+            if (root != null) {
+                TEX.put(root, new Tex(tex, frame, root));
+                GlassLayer.backdropChanged(root);
+            }
+            if (!reported) {
+                reported = true;
+                Report.put("glass.capture", "ok " + tex.getWidth() + "x" + tex.getHeight() + " in " + ms + " ms");
+            }
+        }
+        View next = null;
+        while (next == null && !PENDING.isEmpty()) next = PENDING.remove(0).get();
+        if (next != null) {
+            request(next);
+            return;
+        }
+        if (root != null) scheduleLive(root);
+    }
+
+    // ---------------------------------------------------------------- live glass
+    //
+    // Optional (Live glass setting): while a panel is fully open, keep retaking the picture so
+    // video and apps behind it keep moving in the glass. Only while it's open (HyperOS's own
+    // signals below) and the screen is on; 5 pictures a second, 10 on Premium. If HyperOS puts
+    // the panel itself in these pictures, tiles show copies of themselves: the saved debug
+    // picture (taken now and then while live) shows whether it does.
+    static volatile float ccRatio;           // control center's blur ratio, 1 = fully open
+    static volatile boolean shadeOpen;       // notification shade pulled down
+    private static long lastDebug;
+
+    private static int liveCount;
+    private static long liveSince;
+
+    private static void scheduleLive(final View root) {
+        if (!Conf.glassLive || !Conf.glassOn() || small(root) || !(ccRatio > 0.98f || shadeOpen)) {
+            liveSince = 0;
+            return;
+        }
+        // Rate from the setting; 60 = "as fast as possible": the next picture right after this one.
+        int fps = Conf.liveFps;
+        long interval = fps >= 60 ? 0 : 1000L / Math.max(1, fps);
+        long now = SystemClock.uptimeMillis();
+        if (liveSince == 0) {
+            liveSince = now;
+            liveCount = 0;
+        }
+        if (++liveCount % 50 == 0) {
+            float got = liveCount * 1000f / Math.max(1, now - liveSince);
+            Report.put("glass.live_rate", String.format(java.util.Locale.ROOT, "%.1f pictures/s (asked %s)", got,
+                    fps >= 60 ? "max" : String.valueOf(fps)));
+        }
+        MAIN.postDelayed(() -> {
+            if (!Conf.glassLive || !(ccRatio > 0.98f || shadeOpen) || !screenOn(root)) return;
+            if (onKeyguard(root)) return;            // lock screen uses the wallpaper
+            request(root);
+        }, interval);
+    }
+
+    /** A panel became open: if live, start the refresh loop (it then keeps itself going). */
+    static void liveKick() {
+        View root = lastPanel != null ? lastPanel.get() : null;
+        if (root != null && !inFlight) MAIN.postDelayed(() -> scheduleLive(root), 300);
+    }
+
+    private static boolean screenOn(View root) {
+        try {
+            PowerManager pm = root.getContext().getSystemService(PowerManager.class);
+            return pm == null || pm.isInteractive();
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    private static WeakReference<View> lastPanel;
+
+    /**
+     * HyperOS says a panel is starting to open (control center's blur ratio leaves 0, or the
+     * notification shade starts to be pulled). The panel is still invisible: the one moment a
+     * screenshot of the display shows only what's behind it. root = null: the last panel window.
+     */
+    static void panelOpening(View root) {
+        if (wallpaperMode || broken) return;
+        if (root == null) root = lastPanel != null ? lastPanel.get() : null;
+        if (root == null) return;
+        lastPanel = new WeakReference<>(root);
+        reopens++;
+        if (reopens == 1 || reopens == 20 || reopens == 100) Report.put("glass.reopen", String.valueOf(reopens));
+        request(root);
+    }
+
+    /**
+     * Troubleshooting: keep the last picture the glass uses as a PNG in SystemUI's cache, so it
+     * can be pulled with root and looked at. Small (about 370x810), written once per opening.
+     */
+    private static void saveDebug(Bitmap shot, java.io.File dir) {
+        try {
+            Bitmap soft = shot.copy(Bitmap.Config.ARGB_8888, false);
+            java.io.File f = new java.io.File(dir, "hyperlumen-backdrop.png");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                soft.compress(Bitmap.CompressFormat.PNG, 100, out);
+            }
+            f.setReadable(true, false);
+            String when = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(new java.util.Date());
+            Report.put("glass.debug_picture", f.getAbsolutePath() + " (" + when + ")");
+        } catch (Throwable t) {
+            Report.error("debug picture", t);
+        }
+    }
+
+    /**
+     * Blur of the picture behind the glass. Clarity 100 = 2 dp (almost clear), 0 = 22 dp (as
+     * frosted as HyperOS). Liquid glass is mostly clear: with heavy blur, a colourful icon becomes
+     * a big blob that stays in a tile for a long stretch of scrolling and seems to travel with it.
+     */
+    private static float blurDp() {
+        return 2f + 20f * (1f - Conf.clarity);
+    }
+
+    /** A small window like the island (not a panel covering a good part of the screen). */
+    private static boolean small(View root) {
+        return root.getHeight() < root.getResources().getDisplayMetrics().heightPixels * 0.3f;
+    }
+
+    // ------------------------------------------------------------------ launcher: wallpaper
+
+    /** A wallpaper as a backdrop: the launcher's home wallpaper, or the lock screen's. */
+    private static final class Slot {
+        final int which;
+        final String name;
+        Tex tex;
+        boolean loading, failed;
+
+        Slot(int which, String name) {
+            this.which = which;
+            this.name = name;
+        }
+    }
+
+    private static final Slot HOME = new Slot(WallpaperManager.FLAG_SYSTEM, "glass.wallpaper");
+    private static final Slot LOCK = new Slot(WallpaperManager.FLAG_LOCK, "glass.lock_wallpaper");
+    private static boolean keyguard;
+    private static long keyguardChecked;
+
+    private static Tex wallpaper(View host) {
+        return slot(HOME, host.getContext());
+    }
+
+    /**
+     * SystemUI: load the lock screen wallpaper ahead of time, so lock screen glass is there from
+     * the first frame instead of waiting for a screenshot. Also drop old pictures when the
+     * clarity setting changes (the blur is baked into them).
+     */
+    static void preload(Context ctx) {
+        slot(LOCK, ctx);
+        Conf.onChange(() -> {
+            HOME.tex = null;
+            LOCK.tex = null;
+            TEX.clear();
+            GlassLayer.backdropChanged(null);
+        });
+    }
+
+    /** On the lock screen? Asked at most 4 times a second (it's a call into the system). */
+    private static boolean onKeyguard(View host) {
+        long now = SystemClock.uptimeMillis();
+        if (now - keyguardChecked > 250) {
+            keyguardChecked = now;
+            try {
+                android.app.KeyguardManager km = host.getContext().getSystemService(android.app.KeyguardManager.class);
+                keyguard = km != null && km.isKeyguardLocked();
+            } catch (Throwable t) {
+                keyguard = false;
+            }
+        }
+        return keyguard;
+    }
+
+    private static Tex slot(final Slot slot, Context any) {
+        if (slot.tex != null) return slot.tex;
+        if (slot.loading || slot.failed) return null;
+        slot.loading = true;
+        final Context ctx = any.getApplicationContext();
+        if (!wallListening) {
+            wallListening = true;
+            try {
+                WallpaperManager.getInstance(ctx).addOnColorsChangedListener((colors, which) -> {
+                    HOME.tex = null;          // reloaded on the next draw
+                    LOCK.tex = null;
+                    GlassLayer.backdropChanged(null);
+                }, MAIN);
+            } catch (Throwable t) {
+                Report.error("wallpaper listener", t);
+            }
+        }
+        final DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        final float frame = Conf.resolution;
+        final float blurPx = blurDp() * dm.density * frame;
+        worker().post(() -> {
+            Bitmap tex = null;
+            Throwable err = null;
+            try {
+                WallpaperManager wm = WallpaperManager.getInstance(ctx);
+                Drawable d = null;
+                try {
+                    d = wm.getDrawable(slot.which);
+                } catch (Throwable ignored) {
+                }
+                // No separate lock wallpaper: the lock screen shows the home one.
+                if (d == null) d = wm.getDrawable();
+                if (d != null) {
+                    // Same size as a screenshot would be, wallpaper centre-cropped to the screen.
+                    int sw = dm.widthPixels, sh = dm.heightPixels;
+                    int w = Math.max(8, Math.round(sw * frame)), h = Math.max(8, Math.round(sh * frame));
+                    Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                    Canvas c = new Canvas(b);
+                    int iw = Math.max(1, d.getIntrinsicWidth()), ih = Math.max(1, d.getIntrinsicHeight());
+                    float sc = Math.max(w / (float) iw, h / (float) ih);
+                    int dw = Math.round(iw * sc), dh = Math.round(ih * sc);
+                    d.setBounds((w - dw) / 2, (h - dh) / 2, (w - dw) / 2 + dw, (h - dh) / 2 + dh);
+                    d.draw(c);
+                    tex = blur(b, blurPx);
+                }
+            } catch (Throwable t) {
+                err = t;
+            }
+            final Bitmap result = tex;
+            final Throwable error = err;
+            MAIN.post(() -> {
+                slot.loading = false;
+                if (result == null) {
+                    if (error != null) Report.error(slot.name, error);
+                    slot.failed = true;        // no permission or no wallpaper: rim only
+                    Report.put(slot.name, "unavailable");
+                    return;
+                }
+                slot.tex = new Tex(result, frame, null);
+                Report.put(slot.name, "ok " + result.getWidth() + "x" + result.getHeight());
+                GlassLayer.backdropChanged(null);
+            });
+        });
+        return null;
+    }
+
+    // ------------------------------------------------------------------ GPU work
+
+    private static synchronized Handler worker() {
+        if (worker == null) {
+            HandlerThread t = new HandlerThread("HyperLumen-glass");
+            t.start();
+            worker = new Handler(t.getLooper());
+        }
+        return worker;
+    }
+
+    // One GPU blur pipeline kept for the screenshots (live glass can ask many times a second;
+    // building one each time was most of the cost). Its output buffers are reused, so each
+    // picture's buffer stays held until two newer ones exist: the glass may still be showing it.
+    private static ImageReader liveReader;
+    private static HardwareRenderer liveRenderer;
+    private static RenderNode liveNode;
+    private static final java.util.ArrayDeque<Image> HELD = new java.util.ArrayDeque<>();
+
+    private static Bitmap blurLive(Bitmap src, float radius) {
+        // A light blur on a small picture: the downscale already softens it. Skip the GPU pass.
+        if (radius < 1.2f) return src;
+        try {
+            int w = src.getWidth(), h = src.getHeight();
+            if (liveReader == null || liveReader.getWidth() != w || liveReader.getHeight() != h) {
+                releaseLive();
+                liveReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4,
+                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
+                liveNode = new RenderNode("HyperLumen-live-blur");
+                liveNode.setPosition(0, 0, w, h);
+                liveRenderer = new HardwareRenderer();
+                liveRenderer.setSurface(liveReader.getSurface());
+                liveRenderer.setContentRoot(liveNode);
+            }
+            liveNode.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+            RecordingCanvas rc = liveNode.beginRecording();
+            rc.drawBitmap(src, 0f, 0f, null);
+            liveNode.endRecording();
+            liveRenderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+            Image img = liveReader.acquireNextImage();
+            if (img == null) return src;
+            HardwareBuffer hb = img.getHardwareBuffer();
+            Bitmap out = hb != null ? Bitmap.wrapHardwareBuffer(hb, ColorSpace.get(ColorSpace.Named.SRGB)) : null;
+            if (hb != null) hb.close();
+            HELD.addLast(img);
+            while (HELD.size() > 3) HELD.removeFirst().close();
+            return out != null ? out : src;
+        } catch (Throwable t) {
+            Report.error("glass blur", t);
+            releaseLive();
+            return src;
+        }
+    }
+
+    private static void releaseLive() {
+        while (!HELD.isEmpty()) {
+            try {
+                HELD.removeFirst().close();
+            } catch (Throwable ignored) {
+            }
+        }
+        if (liveRenderer != null) liveRenderer.destroy();
+        if (liveNode != null) liveNode.discardDisplayList();
+        if (liveReader != null) liveReader.close();
+        liveRenderer = null;
+        liveNode = null;
+        liveReader = null;
+    }
+
+    /**
+     * Blur on the GPU: draw the picture into a RenderNode with a blur RenderEffect and render it
+     * into an ImageReader. The result is a hardware bitmap (it never comes back to the CPU).
+     * If this fails on some ROM, the unblurred small picture is used; it is already soft.
+     */
+    private static Bitmap blur(Bitmap src, float radius) {
+        if (radius < 0.5f) return src;
+        ImageReader reader = null;
+        HardwareRenderer renderer = null;
+        RenderNode node = null;
+        try {
+            int w = src.getWidth(), h = src.getHeight();
+            reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 1,
+                    HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
+            node = new RenderNode("HyperLumen-blur");
+            node.setPosition(0, 0, w, h);
+            node.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+            RecordingCanvas rc = node.beginRecording();
+            rc.drawBitmap(src, 0f, 0f, null);
+            node.endRecording();
+            renderer = new HardwareRenderer();
+            renderer.setSurface(reader.getSurface());
+            renderer.setContentRoot(node);
+            renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+            Image img = reader.acquireNextImage();
+            if (img == null) return src;
+            HardwareBuffer hb = img.getHardwareBuffer();
+            Bitmap out = hb != null ? Bitmap.wrapHardwareBuffer(hb, ColorSpace.get(ColorSpace.Named.SRGB)) : null;
+            if (hb != null) hb.close();
+            img.close();
+            return out != null ? out : src;
+        } catch (Throwable t) {
+            Report.error("glass blur", t);
+            return src;
+        } finally {
+            if (renderer != null) renderer.destroy();
+            if (node != null) node.discardDisplayList();
+            if (reader != null) reader.close();
+        }
+    }
+
+    /** The surface of root's window, so the screenshot can leave it out. */
+    static SurfaceControl surfaceOf(View root) {
+        try {
+            Object vri = View.class.getMethod("getViewRootImpl").invoke(root);
+            if (vri == null) {
+                ViewParent p = root.getParent();
+                vri = p;
+            }
+            if (vri == null) return null;
+            return (SurfaceControl) vri.getClass().getMethod("getSurfaceControl").invoke(vri);
+        } catch (Throwable t) {
+            Report.error("glass surface", t);
+            return null;
+        }
+    }
+
+    // Xiaomi's own layers that must never appear behind the glass (shade, bars, island). The
+    // same list HyperLight and HyperSpring use; ignored on ROMs without this Xiaomi extra.
+    private static final String[] SKIP_LAYERS = {"NotificationShade#", "StatusBar#", "StatusBar1#",
+            "NavigationBar0#", "DynamicIslandWindow#", "VolumePanelDialogController#", "ShellDropTarget#",
+            "MiuiShellDropTarget#", "NotificationModalWindowManager#", "SecondaryHomeHandle0#"};
+
+    private static Method capture;
+
+    /**
+     * IWindowManager.captureDisplay (Android 14+, SystemUI is allowed to call it) with our window
+     * left out. frameScale makes the GPU produce a small picture directly.
+     */
+    /**
+     * Layers to leave out by name: Xiaomi's shade/bar layers, plus our own window's layer (named
+     * after the window title). Excluding our surface object alone didn't keep the control center
+     * out of the picture on HyperOS 3.
+     */
+    private static String[] skipNames(View root) {
+        String title = null;
+        try {
+            android.view.ViewGroup.LayoutParams lp = root.getLayoutParams();
+            if (lp instanceof android.view.WindowManager.LayoutParams) {
+                CharSequence t = ((android.view.WindowManager.LayoutParams) lp).getTitle();
+                if (t != null && t.length() > 0) title = t.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (title == null) return SKIP_LAYERS;
+        if (!titled) {
+            titled = true;
+            Report.put("glass.own_window", title);
+        }
+        String[] out = java.util.Arrays.copyOf(SKIP_LAYERS, SKIP_LAYERS.length + 1);
+        out[SKIP_LAYERS.length] = title + "#";
+        return out;
+    }
+
+    private static boolean titled;
+    private static volatile boolean optionsReported;
+
+    private static Bitmap screenshot(int display, SurfaceControl exclude, float frameScale, String[] names) throws Exception {
+        Object wm = Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
+        if (capture == null) {
+            for (Method m : wm.getClass().getMethods()) {
+                if (m.getName().equals("captureDisplay") && m.getParameterTypes().length == 3) capture = m;
+            }
+            if (capture == null) throw new NoSuchMethodException("captureDisplay");
+        }
+        // The argument class moved between Android versions; captureDisplay itself tells us which.
+        Class<?> argsClass = capture.getParameterTypes()[1];
+        Class<?> outer = argsClass.getDeclaringClass();
+        Class<?> builderClass = Class.forName(argsClass.getName() + "$Builder");
+        Object builder = builderClass.getDeclaredConstructor().newInstance();
+        if (!optionsReported) {
+            // Troubleshooting: which screenshot options this ROM has (looking for one that
+            // really leaves the NotificationShade window out, for live glass behind video).
+            optionsReported = true;
+            java.util.TreeSet<String> opts = new java.util.TreeSet<>();
+            for (Method m : builderClass.getMethods()) {
+                if (m.getDeclaringClass() != Object.class) opts.add(m.getName() + "(" + m.getParameterTypes().length + ")");
+            }
+            Report.put("glass.capture_options", opts.toString());
+        }
+        builderClass.getMethod("setFrameScale", float.class).invoke(builder, frameScale);
+        builderClass.getMethod("setExcludeLayers", SurfaceControl[].class)
+                .invoke(builder, (Object) new SurfaceControl[]{exclude});
+        try {
+            builderClass.getMethod("setExcludeOrIncludeLayerNames", String[].class).invoke(builder, (Object) names);
+        } catch (NoSuchMethodException ignored) {
+        }
+        try {
+            builderClass.getMethod("setCaptureMode", int.class).invoke(builder, 1);
+        } catch (NoSuchMethodException ignored) {
+        }
+        Object args = builderClass.getMethod("build").invoke(builder);
+        Object listener = outer.getMethod("createSyncCaptureListener").invoke(null);
+        capture.invoke(wm, display, args, listener);
+        Object buffer = listener.getClass().getMethod("getBuffer").invoke(listener);
+        if (buffer == null) return null;
+        return (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
+    }
+
+    private Backdrop() {
+    }
+}

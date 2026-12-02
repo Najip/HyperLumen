@@ -1,0 +1,76 @@
+package io.github.najip.hyperlumen;
+
+/**
+ * Setting keys and defaults, shared by the settings app and the hooks.
+ *
+ * They are LSPosed remote preferences: the app writes them through the LSPosed service and
+ * the hooked processes get every change live. Sliders are stored as ints (0-100 or percent).
+ */
+public final class Prefs {
+    public static final String PKG = "io.github.najip.hyperlumen";
+    public static final String FILE = "settings";
+
+    /** Hooked processes -> app: one diagnostics line (extras "key", "value"). */
+    public static final String ACTION_STATUS = PKG + ".STATUS";
+
+    // Quality tier: how much GPU work we allow on top of what HyperOS already does.
+    //  0 = Efficient: only HyperOS's own native stroke/blur (almost free).
+    //  1 = Balanced:  + our AGSL rim light where HyperOS has none, + specular sheen.
+    //  2 = Premium:   + touch glow and stronger sheen.
+    // Liquid glass (lens edges, see hook/GlassLayer) runs on Balanced and Premium.
+    public static final String TIER = "tier";
+    public static final int TIER_DEF = 1;
+
+    public static final String MASTER = "master";
+
+    // Highlight stroke look (applies everywhere)
+    public static final String STROKE_WIDTH = "stroke_width";      // percent of 1 dp, 40-250
+    public static final int STROKE_WIDTH_DEF = 100;
+    public static final String STROKE_ANGLE = "stroke_angle";      // light direction, degrees 0-359
+    public static final int STROKE_ANGLE_DEF = 135;                // from top-left
+
+    // Liquid glass (Balanced / Premium)
+    public static final String GLASS_ON = "glass_on";
+    public static final String GLASS_CLARITY = "glass_clarity";    // 0 = frosted, 100 = clear
+    public static final int GLASS_CLARITY_DEF = 85;
+    public static final String GLASS_LENS = "glass_lens";          // edge refraction 0-100
+    public static final int GLASS_LENS_DEF = 50;
+    public static final String GLASS_LIVE = "glass_live";          // keep refreshing while a panel is open
+    public static final String GLASS_LIVE_FPS = "glass_live_fps";  // pictures a second, 60 = as fast as possible
+    public static final int GLASS_LIVE_FPS_DEF = 5;
+    public static final String GLASS_RES = "glass_res";            // picture size, % of the screen
+    public static final int GLASS_RES_DEF = 30;
+    public static final String GLASS_TILT = "glass_tilt";          // edge light follows the gyro (default off)
+
+    // Notifications (shade, heads-up, lock screen)
+    public static final String NOTIF_ON = "notif_on";
+    public static final String NOTIF_STRENGTH = "notif_strength";  // 0-100
+    public static final int NOTIF_STRENGTH_DEF = 70;
+
+    // Control center
+    public static final String CC_ON = "cc_on";
+    public static final String CC_STRENGTH = "cc_strength";
+    public static final int CC_STRENGTH_DEF = 80;
+
+    // Troubleshooting: glass drawn as a plain window onto the backdrop (no blur, lens or tint)
+    public static final String GLASS_TEST = "glass_test";
+
+    // Island (HyperOS's pill around the camera)
+    public static final String ISLAND_ON = "island_on";
+
+    // Launcher
+    public static final String FOLDER_ON = "folder_on";
+    public static final String DOCK_ON = "dock_on";
+    public static final String HOME_STRENGTH = "home_strength";
+    public static final int HOME_STRENGTH_DEF = 70;
+
+    // Launcher motion (app open/close springs)
+    public static final String MOTION_ON = "motion_on";
+    public static final String MOTION_SPEED = "motion_speed";      // percent, 60-180 (higher = faster)
+    public static final int MOTION_SPEED_DEF = 110;
+    public static final String MOTION_BOUNCE = "motion_bounce";    // 0-60, 0 = HyperOS default
+    public static final int MOTION_BOUNCE_DEF = 15;
+
+    private Prefs() {
+    }
+}

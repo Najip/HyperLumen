@@ -1,0 +1,220 @@
+# Builds the module APK and uploads it as a plain .apk artifact (no zip):
+#   push to a branch  -> hyperlumen-canary-v<version>-<commit>.apk
+#   push of a v* tag  -> hyperlumen-<tag>.apk
+# <version> is versionName in app/build.gradle.kts. Also checks the AGSL shaders compile.
+#
+# Runner: my own PC (self-hosted) by default, a GitHub runner when the PC is offline, or busy
+# for longer than a GitHub runner would take (scripts/pick_runner.py). Pushes always prefer the
+# PC; a manual run has a box to untick for a GitHub runner.
+#
+# Secrets (all optional):
+#   RUNNER_STATUS_TOKEN   fine-grained token with "Administration: read" on this repo, so the
+#                         picker can see if the PC is online. Without it a GitHub runner is used.
+#   HL_KEYSTORE_B64, HL_KEYSTORE_PASSWORD, HL_KEY_ALIAS, HL_KEY_PASSWORD
+#                         release signing, so updates install over each other.
+name: Build
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      self_hosted:
+        description: 'Prefer my own PC (self-hosted). If it is offline or busy, a GitHub runner is used when that finishes sooner. Untick = GitHub runner'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  pick:
+    name: Pick runner
+    runs-on: ubuntu-latest
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          sparse-checkout: scripts/pick_runner.py
+          sparse-checkout-cone-mode: false
+      - name: Choose self-hosted PC or GitHub runner
+        id: pick
+        env:
+          WANT_SELF_HOSTED: ${{ github.event_name != 'workflow_dispatch' || inputs.self_hosted }}
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+        run: python3 scripts/pick_runner.py
+
+  build:
+    name: Build APK
+    needs: pick
+    runs-on: ${{ needs.pick.outputs.runner }}
+    timeout-minutes: 30
+    env:
+      SELF_HOSTED: ${{ needs.pick.outputs.runner == 'self-hosted' }}
+    steps:
+      - name: Check and install Ubuntu self-hosted dependencies
+        if: env.SELF_HOSTED == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*" >&2; exit 1; }
+          [[ "${RUNNER_ENVIRONMENT:-}" == self-hosted ]] || fail 'Expected a self-hosted runner.'
+          . /etc/os-release
+          [[ "$ID" == ubuntu ]] || fail 'Automatic dependency setup supports Ubuntu only.'
+          [[ "$(uname -m)" == x86_64 ]] || fail 'The Android build tools need x86_64 Linux.'
+          packages=(ca-certificates git curl unzip zip python3 python3-venv libegl1 libgl1 libgles2)
+          missing=()
+          for package in "${packages[@]}"; do
+            status=$(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true)
+            [[ "$status" == 'install ok installed' ]] || missing+=("$package")
+          done
+          if ((${#missing[@]})); then
+            privilege=()
+            if ((EUID != 0)); then
+              command -v sudo >/dev/null || fail 'Install missing packages manually or provide non-interactive sudo.'
+              sudo -n true || fail 'Missing dependencies require non-interactive sudo.'
+              privilege=(sudo -n)
+            fi
+            printf 'Installing missing dependencies: %s\n' "${missing[*]}"
+            "${privilege[@]}" env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 update
+            "${privilege[@]}" env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 install -y --no-install-recommends --no-remove "${missing[@]}"
+          fi
+          for tool in git curl unzip zip python3; do
+            command -v "$tool" >/dev/null || fail "Required tool unavailable after setup: $tool"
+          done
+
+      - uses: actions/checkout@v7
+
+      # Same naming as RKP-Mfr-Auto-Match. versionCode = build number, so every build installs
+      # over the previous one.
+      - name: Version and file name
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(sed -n 's/.*?: "\([0-9][0-9.]*\)".*/\1/p' app/build.gradle.kts | head -n1)
+          base="${base:-0.0.0}"
+          short="${GITHUB_SHA::7}"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == v* ]]; then
+            name="${GITHUB_REF_NAME#v}"
+            apk="hyperlumen-${GITHUB_REF_NAME}.apk"
+          else
+            name="${base}-canary-${short}"
+            apk="hyperlumen-canary-v${base}-${short}.apk"
+          fi
+          {
+            echo "HL_VERSION_NAME=$name"
+            echo "HL_VERSION_CODE=$GITHUB_RUN_NUMBER"
+            echo "APK_NAME=$apk"
+          } >> "$GITHUB_ENV"
+          echo "Version $name ($GITHUB_RUN_NUMBER) -> $apk"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # GitHub runners ship the Android SDK. On the PC it is installed once into a cache folder
+      # outside the workspace and reused by every later build.
+      - name: Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          need=("platforms;android-35" "build-tools;35.0.0")
+          if [[ "$SELF_HOSTED" == true ]]; then
+            sdk="${ANDROID_HOME:-$HOME/.cache/hyperlumen/android-sdk}"
+            [[ -d "$sdk/platforms/android-35" ]] || sdk="$HOME/.cache/hyperlumen/android-sdk"
+          else
+            sdk="$ANDROID_HOME"
+          fi
+          mgr="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$mgr" ]] && ! command -v sdkmanager >/dev/null; then
+            echo "Installing Android command-line tools into $sdk"
+            mkdir -p "$sdk/cmdline-tools"
+            tmp=$(mktemp -d)
+            curl -fsSL -o "$tmp/tools.zip" https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q "$tmp/tools.zip" -d "$tmp"
+            rm -rf "$sdk/cmdline-tools/latest"
+            mv "$tmp/cmdline-tools" "$sdk/cmdline-tools/latest"
+            rm -rf "$tmp"
+          fi
+          [[ -x "$mgr" ]] || mgr=$(command -v sdkmanager)
+          missing=()
+          [[ -d "$sdk/platforms/android-35" ]] || missing+=("${need[0]}")
+          [[ -d "$sdk/build-tools/35.0.0" ]] || missing+=("${need[1]}")
+          if ((${#missing[@]})); then
+            yes | "$mgr" --sdk_root="$sdk" --licenses >/dev/null || true
+            "$mgr" --sdk_root="$sdk" "${missing[@]}"
+          fi
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+          echo "Android SDK: $sdk"
+
+      # skia-python needs the GL/EGL runtime libraries, which GitHub's image lacks.
+      - name: GL libraries for the shader check
+        if: env.SELF_HOSTED != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libegl1 libgl1 libgles2
+
+      - name: Check AGSL shaders
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$SELF_HOSTED" == true ]]; then venv="$HOME/.cache/hyperlumen/venv"; else venv="$RUNNER_TEMP/venv"; fi
+          [[ -x "$venv/bin/python" ]] || python3 -m venv "$venv"
+          "$venv/bin/python" -c 'import skia' 2>/dev/null || "$venv/bin/pip" install --quiet skia-python
+          "$venv/bin/python" tools/agsl_check.py app/src/main/java
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          # The PC keeps ~/.gradle between builds; uploading it to GitHub's cache would only slow it down.
+          cache-disabled: ${{ env.SELF_HOSTED == 'true' }}
+
+      - name: Signing key
+        shell: bash
+        env:
+          KS: ${{ secrets.HL_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "HL_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "Using release key"
+          else
+            echo "No HL_KEYSTORE_B64 secret: debug signing"
+          fi
+
+      - name: Build
+        shell: bash
+        env:
+          HL_KEYSTORE_PASSWORD: ${{ secrets.HL_KEYSTORE_PASSWORD }}
+          HL_KEY_ALIAS: ${{ secrets.HL_KEY_ALIAS }}
+          HL_KEY_PASSWORD: ${{ secrets.HL_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+
+      - name: Remove signing key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Name the APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          rm -f "$RUNNER_TEMP/out/"*.apk
+          cp app/build/outputs/apk/release/*.apk "$RUNNER_TEMP/out/$APK_NAME"
+          echo "APK_PATH=$RUNNER_TEMP/out/$APK_NAME" >> "$GITHUB_ENV"
+
+      # archive: false uploads the .apk itself, so the download is the APK, not a zip.
+      - name: Upload ${{ env.APK_NAME }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.APK_PATH }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Module setup for the modern Xposed API lives in src/main/resources/META-INF/xposed/.
+         LSPosed shows android:label as the name and android:description as the description. -->
+    <application
+        android:name=".app.App"
+        android:label="HyperLumen"
+        android:description="@string/description"
+        android:icon="@drawable/ic_launcher"
+        android:theme="@android:style/Theme.DeviceDefault.DayNight"
+        android:allowBackup="false">
+
+        <activity
+            android:name=".app.SettingsActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- Hooked SystemUI / launcher report what they found here (Diagnostics screen) -->
+        <receiver
+            android:name=".app.StatusReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="io.github.najip.hyperlumen.STATUS" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

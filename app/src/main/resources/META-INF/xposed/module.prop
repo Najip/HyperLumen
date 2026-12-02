@@ -1,0 +1,4 @@
+# Modern Xposed API. 101 is the lowest LSPosed API this module runs on; written against 102.
+minApiVersion=101
+targetApiVersion=102
+staticScope=true
