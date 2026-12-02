@@ -100,8 +100,15 @@ final class GlassLayer {
             + "  col *= 1.0 - 0.14 * smoothstep(0.62, 1.0, bg);\n"
             // Light: thin specular edge, opposite glint, a brighter lens band, broad sheen.
             + "  float facing = dot(n, -light);\n"
-            + "  float band = 1.0 - smoothstep(0.0, edgew, -d);\n"
-            + "  float glint = band * (0.22 + 0.78 * pow(max(facing, 0.0), 2.0)) + band * 0.45 * pow(max(-facing, 0.0), 3.0);\n"
+            // Light on a shiny rim: no hard line. A glow that fades smoothly inward from the edge,
+            // gathering into a soft hotspot where the rim faces the light, and a faint reflection
+            // on the far side.
+            + "  float dd = max(-d, 0.0);\n"
+            + "  float soft = exp(-dd / max(edgew * 1.8, 1.0));\n"
+            + "  float wide = exp(-dd / max(edgew * 5.0, 1.0));\n"
+            + "  float fa = max(facing, 0.0);\n"
+            + "  float fb = max(-facing, 0.0);\n"
+            + "  float glint = soft * (0.10 + 0.55 * pow(fa, 2.0)) + wide * 0.30 * pow(fa, 6.0) + soft * 0.22 * pow(fb, 3.0);\n"
             + "  float lensLit = bend * 0.16 * max(facing, 0.0);\n"
             + "  float along = dot(p / max(hs.x, hs.y), -light);\n"
             + "  col += spec * (glint * 0.85 + lensLit + 0.05 * smoothstep(0.1, 1.0, along));\n"

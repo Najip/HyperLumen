@@ -154,7 +154,12 @@ final class Tilt implements SensorEventListener {
             nx = clamp((roll - baseRoll) / full, -1f, 1f);
             ny = clamp((pitch - basePitch) / full, -1f, 1f);
         }
-        offset += (target - offset) * follow;
+        // Smooth the light as a direction, not an angle: an angle jumps where it wraps round
+        // (+180 to -180), which made the light flip instead of gliding round the edge.
+        double ta = Math.toRadians(target);
+        lvx += ((float) Math.cos(ta) - lvx) * follow;
+        lvy += ((float) Math.sin(ta) - lvy) * follow;
+        if (lvx * lvx + lvy * lvy > 1e-4f) offset = (float) Math.toDegrees(Math.atan2(lvy, lvx));
         tx += (nx - tx) * follow;
         ty += (ny - ty) * follow;
         // Parallax has its own smoothness: 0 = follows instantly, 100 = floats behind slowly.
@@ -169,14 +174,14 @@ final class Tilt implements SensorEventListener {
             drawnPx = px;
             drawnPy = py;
         }
-        if (Math.abs(offset - drawnOffset) > 0.5f || moved3d) {
+        if (angleDiff(offset, drawnOffset) > 0.5f || moved3d) {
             drawnOffset = offset;
             GlassLayer.lightChanged();
             Highlight.lightChanged(false);
         }
         long now = SystemClock.uptimeMillis();
         // HyperOS's native edge needs a call per view: only a few times a second, on real change.
-        if (Math.abs(offset - strokeOffset) > 4f && now - strokeTime > 250) {
+        if (angleDiff(offset, strokeOffset) > 4f && now - strokeTime > 250) {
             strokeOffset = offset;
             strokeTime = now;
             Highlight.lightChanged(true);
@@ -185,6 +190,14 @@ final class Tilt implements SensorEventListener {
 
     @Override
     public void onAccuracyChanged(Sensor sensor, int accuracy) {
+    }
+
+    private static float lvx = 1f, lvy;
+
+    /** Shortest difference between two angles in degrees (0..180). */
+    private static float angleDiff(float a, float b) {
+        float d = Math.abs(a - b) % 360f;
+        return d > 180f ? 360f - d : d;
     }
 
     private static float clamp(float v, float lo, float hi) {

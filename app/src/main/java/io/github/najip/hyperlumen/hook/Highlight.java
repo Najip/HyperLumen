@@ -212,7 +212,9 @@ final class Highlight {
             try {
                 boolean on = enabled(kind) && strength(kind) > 0f;
                 float dp = v.getResources().getDisplayMetrics().density;
-                boolean nat = on && Native.strokeWorks();
+                // HyperOS's own edge is a crisp line; liquid glass has its own soft lit rim, so the
+                // native one is only used where there is no glass (glass off, or the island).
+                boolean nat = on && Native.strokeWorks() && (!Conf.glassOn() || kind == ISLAND);
                 if (nat) {
                     nativeOn = Native.setStroke(v, Native.strokeParams(dp, strength(kind), Conf.strokeWidth, Tilt.angle(Conf.angle)));
                     nat = nativeOn;
