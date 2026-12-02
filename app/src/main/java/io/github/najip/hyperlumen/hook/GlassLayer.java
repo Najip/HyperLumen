@@ -73,8 +73,11 @@ final class GlassLayer {
             + "  if (inside <= 0.0) { return half4(0.0); }\n"
             + "  if (clear > 0.5) { return half4(half3(tap(xy) * inside), half(inside)); }\n"
             // Smooth outward normal: corners blend into the sides across the lens band.
-            + "  float2 g = max(q + float2(lens), float2(0.0001));\n"
-            + "  float2 nEdge = normalize(g) * sign(p);\n"
+            // Surface direction at the rim: radial round corners (and whole circles), straight
+            // along the sides. (An earlier +lens offset bent it off-centre: circles had a cross.)
+            + "  float2 qp = max(q, float2(0.0));\n"
+            + "  float2 nEdge = qp.x + qp.y > 0.0 ? normalize(qp) * sign(p)\n"
+            + "      : (q.x > q.y ? float2(sign(p.x), 0.0) : float2(0.0, sign(p.y)));\n"
             // Deep inside, that normal snaps to 4 diagonals (one per quarter), which drew a
             // cross on the tiles once the light reached inward. Blend to a smooth, dome-like
             // normal away from the rim.

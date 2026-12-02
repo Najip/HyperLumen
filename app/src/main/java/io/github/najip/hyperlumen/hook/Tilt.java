@@ -73,7 +73,8 @@ final class Tilt implements SensorEventListener {
         if (running) return;
         try {
             if (sm == null) {
-                app = ctx.getApplicationContext();
+                // Control center's plugin context has no application context on HyperOS.
+                app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
                 sm = app.getSystemService(SensorManager.class);
                 sensor = sm != null ? sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR) : null;
                 if (sensor == null) {
