@@ -55,6 +55,9 @@ final class GlassLayer {
             + "uniform float3 touch;\n"        // x, y (px), glow amount
             + "uniform float4 tint;\n"         // tile on-colour (rgb) and amount (a)
             + "uniform float clear;\n"         // test mode: 1 = plain window onto the backdrop
+            + "uniform float2 tilt;\n"         // phone tilt -1..1 (gyro), 0 = straight
+            + "uniform float para;\n"          // parallax depth (px at full tilt)
+            + "uniform float thick;\n"         // 3D strength 0..1: thickness, moving reflection, shade
             + "uniform float dark;\n"          // darkened outline (divider between cards)
             + "float2 tcoord(float2 s) { return float2(dot(mx, float3(s, 1.0)), dot(my, float3(s, 1.0))); }\n"
             + "float3 tap(float2 s) { return bd.eval(tcoord(s)).rgb; }\n"
@@ -74,7 +77,10 @@ final class GlassLayer {
             + "  float t = clamp(-d / max(lens, 1.0), 0.0, 1.0);\n"
             + "  float bend = (1.0 - t) * (1.0 - t);\n"
             + "  float mag = 0.008 + 0.05 * press;\n"
-            + "  float2 s = c + p * (1.0 - mag) + n * (refr * bend);\n"
+            // 3D: the scene sits below the glass (parallax), and the rim is thicker on the side
+            // the phone tilts towards, like a slab of glass seen at an angle.
+            + "  float side = dot(n, tilt);\n"
+            + "  float2 s = c + p * (1.0 - mag) + n * (refr * bend * (1.0 + 0.8 * thick * side)) - tilt * para;\n"
             + "  float3 col;\n"
             + "  if (chroma > 0.0) {\n"
             + "    float2 o = n * (refr * bend * chroma * 0.3);\n"
@@ -99,6 +105,12 @@ final class GlassLayer {
             + "  float along = dot(p / max(hs.x, hs.y), -light);\n"
             + "  col += spec * (glint * 0.85 + lensLit + 0.05 * smoothstep(0.1, 1.0, along));\n"
             + "  col += spec * 0.06 * press;\n"
+            // A soft reflection band that glides across the glass with the tilt, and a faint
+            // shade along the rim facing away from it: volume.
+            + "  float2 rc = c - tilt * hs * 0.9;\n"
+            + "  float rd = length((xy - rc) / max(hs, float2(1.0)));\n"
+            + "  col += thick * spec * 0.10 * (1.0 - smoothstep(0.0, 0.9, rd));\n"
+            + "  col *= 1.0 - thick * 0.22 * bend * max(side, 0.0);\n"
             // Switched on: the theme's colour fills the glass (keeps text readable), the lens
             // band keeps a little of the refraction so it still reads as glass.
             + "  col = mix(col, tint.rgb, tint.a * (1.0 - 0.35 * bend));\n"
@@ -228,6 +240,10 @@ final class GlassLayer {
             shader.setFloatUniform("tint", ((tint >> 16) & 255) / 255f, ((tint >> 8) & 255) / 255f,
                     (tint & 255) / 255f, (tint >>> 24) / 255f * 0.92f);
             shader.setFloatUniform("clear", Conf.glassTest ? 1f : 0f);
+            float tX = Tilt.tiltX(), tY = Tilt.tiltY();
+            shader.setFloatUniform("tilt", tX, tY);
+            shader.setFloatUniform("para", 14f * dp * Conf.parallax);
+            shader.setFloatUniform("thick", Conf.depth3d);
             shader.setFloatUniform("dark", style == 2 ? 0.35f : 0f);
             if (style == 1) {
                 // Part of a bigger glass card: same picture, no edge of its own, so it blends in.

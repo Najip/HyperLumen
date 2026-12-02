@@ -40,6 +40,10 @@ public final class Prefs {
     public static final int GLASS_LIVE_FPS_DEF = 5;
     public static final String GLASS_RES = "glass_res";            // picture size, % of the screen
     public static final int GLASS_RES_DEF = 30;
+    public static final String GLASS_PARALLAX = "glass_parallax";  // gyro: scene shifts under the glass
+    public static final int GLASS_PARALLAX_DEF = 40;
+    public static final String GLASS_3D = "glass_3d";              // gyro: thickness, reflection, shade
+    public static final int GLASS_3D_DEF = 50;
     public static final String GLASS_TILT = "glass_tilt";          // edge light follows the gyro (default off)
 
     // Notifications (shade, heads-up, lock screen)

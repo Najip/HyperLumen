@@ -28,7 +28,7 @@ final class Conf {
     static volatile float notifK = .7f, ccK = .8f, homeK = .7f;
     static volatile float speed = 1.1f, bounce = .15f;
     static volatile boolean glass = true, tilt = false, island = false, glassTest = false, glassLive = false;
-    static volatile float clarity = .85f, lens = .5f, resolution = .3f;
+    static volatile float clarity = .85f, lens = .5f, resolution = .3f, parallax = .4f, depth3d = .5f;
     static volatile int liveFps = 5;
 
     private static SharedPreferences sp;
@@ -88,6 +88,8 @@ final class Conf {
             glassLive = p.getBoolean(Prefs.GLASS_LIVE, false);
             liveFps = clamp(p.getInt(Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF), 1, 60);
             resolution = clamp(p.getInt(Prefs.GLASS_RES, Prefs.GLASS_RES_DEF), 10, 50) / 100f;
+            parallax = clamp(p.getInt(Prefs.GLASS_PARALLAX, Prefs.GLASS_PARALLAX_DEF), 0, 100) / 100f;
+            depth3d = clamp(p.getInt(Prefs.GLASS_3D, Prefs.GLASS_3D_DEF), 0, 100) / 100f;
         } catch (Throwable t) {
             Report.error("settings", t);
         }

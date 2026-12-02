@@ -32,6 +32,18 @@ final class Tilt implements SensorEventListener {
     private static long strokeTime;
     static volatile boolean launcher;
 
+    /** Tilt for 3D glass, -1..1 each: x = left/right, y = towards/away from you. 0 when off. */
+    static volatile float tx, ty;
+    private static float drawnTx, drawnTy, baseRoll = Float.NaN, basePitch = Float.NaN;
+
+    static float tiltX() {
+        return enabled() ? tx : 0f;
+    }
+
+    static float tiltY() {
+        return enabled() ? ty : 0f;
+    }
+
     private final float[] rot = new float[9];
     private final float[] ori = new float[3];
 
@@ -105,7 +117,24 @@ final class Tilt implements SensorEventListener {
         float roll = (float) Math.toDegrees(ori[2]), pitch = (float) Math.toDegrees(ori[1]);
         float target = clamp(roll * 0.9f, -40f, 40f) + clamp((pitch + 45f) * 0.4f, -15f, 15f);
         offset += (target - offset) * 0.25f;       // smoothing: no jitter from the sensor
-        if (Math.abs(offset - drawnOffset) > 0.8f) {
+        // 3D glass: how far the phone is tilted from the way you've been holding it. The resting
+        // position follows slowly, so held still it settles back to the centre (like iOS's
+        // parallax wallpaper), and only movement shows.
+        if (Float.isNaN(baseRoll)) {
+            baseRoll = roll;
+            basePitch = pitch;
+        }
+        baseRoll += (roll - baseRoll) * 0.015f;
+        basePitch += (pitch - basePitch) * 0.015f;
+        float nx = clamp((roll - baseRoll) / 25f, -1f, 1f), ny = clamp((pitch - basePitch) / 25f, -1f, 1f);
+        tx += (nx - tx) * 0.3f;
+        ty += (ny - ty) * 0.3f;
+        boolean moved3d = Math.abs(tx - drawnTx) > 0.02f || Math.abs(ty - drawnTy) > 0.02f;
+        if (moved3d) {
+            drawnTx = tx;
+            drawnTy = ty;
+        }
+        if (Math.abs(offset - drawnOffset) > 0.8f || moved3d) {
             drawnOffset = offset;
             GlassLayer.lightChanged();
             Highlight.lightChanged(false);

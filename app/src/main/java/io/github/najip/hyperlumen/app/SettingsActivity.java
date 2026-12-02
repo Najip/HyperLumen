@@ -108,7 +108,11 @@ public final class SettingsActivity extends Activity {
         glass.addView(label(null, "0 = frosted like HyperOS, 100 = almost clear. Also makes HyperOS's own tile backgrounds fainter so the glass shows through."));
         glass.addView(slider("Lens edges", Prefs.GLASS_LENS, Prefs.GLASS_LENS_DEF, 0, 100, ""));
         glass.addView(label(null, "How strongly the edges bend what's behind them. 0 = flat glass."));
-        glass.addView(toggle("Edge light follows phone movement", "Uses the gyro: the lit edge and shine move as you tilt the phone. The sensor runs only while glass is on screen (launcher: Premium only).", Prefs.GLASS_TILT, false));
+        glass.addView(toggle("Gyro 3D glass", "The glass reacts to moving the phone: light, thickness, a gliding reflection and depth. Settles back when you hold still. The sensor runs only while glass is on screen (launcher: Premium only).", Prefs.GLASS_TILT, false));
+        glass.addView(slider("Parallax", Prefs.GLASS_PARALLAX, Prefs.GLASS_PARALLAX_DEF, 0, 100, ""));
+        glass.addView(label(null, "How much what's behind shifts under the glass as you tilt (depth). 0 = off."));
+        glass.addView(slider("3D strength", Prefs.GLASS_3D, Prefs.GLASS_3D_DEF, 0, 100, ""));
+        glass.addView(label(null, "Thicker rim on the tilted side, moving reflection and edge shade. 0 = light only."));
 
         glass.addView(toggle("Live glass", "Videos and apps keep moving behind control center and the shade: what's behind is re-captured while a panel is open (rate below). Uses more battery while open. Protected video (Netflix etc.) shows black.", Prefs.GLASS_LIVE, false));
         glass.addView(slider("Live refresh rate", Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF, 1, 60, "/s"));
