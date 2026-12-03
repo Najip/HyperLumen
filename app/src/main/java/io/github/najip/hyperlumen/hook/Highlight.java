@@ -95,6 +95,26 @@ final class Highlight {
      * so skip() rejects everything that isn't ours before any object is created.
      */
     static void installTouch() {
+        // Windows' root views are containers: their touches go through ViewGroup's own
+        // dispatchTouchEvent, which doesn't pass through View's. Hook it for glass windows.
+        try {
+            X.hook(android.view.ViewGroup.class.getMethod("dispatchTouchEvent", MotionEvent.class), new X.Hook() {
+                @Override
+                public boolean skip(Object self) {
+                    return Conf.tier < 1 || GlassLayer.ROOTS.isEmpty() || !GlassLayer.ROOTS.containsKey(self);
+                }
+
+                @Override
+                public void before(X.Call c) {
+                    View v = (View) c.self;
+                    GlassLayer.kick();
+                    Backdrop.touched(v);
+                    CcHook.sliderDragProbe(v, (MotionEvent) c.args[0]);
+                }
+            });
+        } catch (Throwable t) {
+            Report.error("root touch hook", t);
+        }
         try {
             X.hook(View.class.getMethod("dispatchTouchEvent", MotionEvent.class), new X.Hook() {
                 @Override
