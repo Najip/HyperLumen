@@ -290,7 +290,7 @@ final class Highlight {
         private final Outline outline = new Outline();
         private final RectF box = new RectF();
         private final Matrix m = new Matrix();
-        boolean nativeStroke, glassDrawn;
+        boolean nativeStroke, glassDrawn, delegated;
         private float glow, gx, gy;
         private ValueAnimator glowAnim;
 
@@ -366,6 +366,7 @@ final class Highlight {
         /** Glass under the content (from the drawBackground hook). Canvas is in scrolled coords. */
         void drawGlass(View v, Canvas c) {
             glassDrawn = false;
+            delegated = false;
             // The island draws its content (art, title, visualizer) in its own background
             // layer, so any fill would cover it: the island only gets the lit edge.
             if (kind == ISLAND) return;
@@ -376,16 +377,25 @@ final class Highlight {
             if (box.width() < min || box.height() < min) return;
             // A same-size glass piece inside (a slider's track inside its frame): HyperOS draws
             // that one's background over ours, so the glass belongs on the inner one.
-            if (sameSizeTrackedInside(v, v.getWidth(), v.getHeight(), 0)) return;
+            if (sameSizeTrackedInside(v, v.getWidth(), v.getHeight(), 0)) {
+                delegated = true;
+                return;
+            }
             // Glass inside glass (a tile's icon inside the tile) would double the lens.
             ViewParent p = v.getParent();
             for (int i = 0; i < 4 && p instanceof View; i++, p = p.getParent()) {
                 Spec ps = TRACKED.get((View) p);
-                if (ps != null && ps.overlay != null && ps.overlay.glassDrawn) return;
+                if (ps != null && ps.overlay != null && ps.overlay.glassDrawn) {
+                    delegated = true;
+                    return;
+                }
             }
             // A glass piece drawn just before this one under the same parent that already covers
             // it (the volume popup's frame and its track are siblings): one glass, one edge.
-            if (coveredBySibling(v, dp)) return;
+            if (coveredBySibling(v, dp)) {
+                delegated = true;
+                return;
+            }
             // A whole-screen panel is a background, not a glass piece.
             android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics();
             if (box.width() > dm.widthPixels * 0.95f && box.height() > dm.heightPixels * 0.5f) return;
@@ -398,8 +408,10 @@ final class Highlight {
         public void draw(Canvas c) {
             View v = host.get();
             if (v == null || !enabled(kind)) return;
-            // The glass already has its own lit edge, sheen and touch glow.
-            if (glassDrawn && Conf.glassOn()) return;
+            // The glass already has its own lit edge, sheen and touch glow; a piece that handed its
+            // glass to another (a slider frame to its track, which HyperOS squeezes to 94% while
+            // dragging) must not draw a second outline either.
+            if ((glassDrawn || delegated) && Conf.glassOn()) return;
             try {
                 float dp = v.getResources().getDisplayMetrics().density;
                 float radius = shape(v, dp);
