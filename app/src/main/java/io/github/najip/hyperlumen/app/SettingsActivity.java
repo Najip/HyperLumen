@@ -137,6 +137,7 @@ public final class SettingsActivity extends Activity {
         LinearLayout notif = card("Notifications & lock screen");
         notif.addView(toggle("Highlight on notification cards", "Shade, heads-up and lock screen", Prefs.NOTIF_ON, true));
         notif.addView(slider("Strength", Prefs.NOTIF_STRENGTH, Prefs.NOTIF_STRENGTH_DEF, 0, 100, ""));
+        notif.addView(toggle("Separator in grouped notifications", "A soft line between notifications of the same app. Off = the group is one clean glass card", Prefs.NOTIF_SEPARATOR, true));
 
         LinearLayout cc = card("Control center");
         cc.addView(toggle("Highlight on all glass tiles", "Completes the HyperOS edge on tiles that don't have one", Prefs.CC_ON, true));

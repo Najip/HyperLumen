@@ -67,6 +67,9 @@ public final class Prefs {
     // Troubleshooting: glass drawn as a plain window onto the backdrop (no blur, lens or tint)
     public static final String GLASS_TEST = "glass_test";
 
+    // Grouped notifications: soft line between the notifications of one app (on by default)
+    public static final String NOTIF_SEPARATOR = "notif_separator";
+
     // Island (HyperOS's pill around the camera)
     public static final String ISLAND_ON = "island_on";
 

@@ -148,7 +148,8 @@ final class NotifHook {
         g.style = child ? 1 : 0;
         boolean glass = g.draw(v, c, 0, top, w, bottom, rt, rb, k);
         if (child) {
-            separator(v, c, dp, top, w);
+            // The group stays one glass card either way; only the line between them is optional.
+            if (Conf.notifSeparator) separator(v, c, dp, top, w);
             return;
         }
         if (glass) return;
