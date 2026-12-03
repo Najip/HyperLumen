@@ -277,6 +277,22 @@ final class Highlight {
             this.kind = kind;
         }
 
+        private boolean coveredBySibling(View v, float dp) {
+            if (!(v.getParent() instanceof android.view.ViewGroup)) return false;
+            android.view.ViewGroup g = (android.view.ViewGroup) v.getParent();
+            float tol = 12 * dp;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View o = g.getChildAt(i);
+                if (o == v) break;                       // only pieces drawn before us
+                if (o.getVisibility() != View.VISIBLE) continue;
+                Spec os = TRACKED.get(o);
+                if (os == null || os.overlay == null || !os.overlay.glassDrawn) continue;
+                if (o.getLeft() <= v.getLeft() + tol && o.getTop() <= v.getTop() + tol
+                        && o.getRight() >= v.getRight() - tol && o.getBottom() >= v.getBottom() - tol) return true;
+            }
+            return false;
+        }
+
         private boolean sameSizeTrackedInside(View v, int w, int h, int depth) {
             if (!(v instanceof android.view.ViewGroup) || depth > 2) return false;
             android.view.ViewGroup g = (android.view.ViewGroup) v;
@@ -345,6 +361,9 @@ final class Highlight {
                 Spec ps = TRACKED.get((View) p);
                 if (ps != null && ps.overlay != null && ps.overlay.glassDrawn) return;
             }
+            // A glass piece drawn just before this one under the same parent that already covers
+            // it (the volume popup's frame and its track are siblings): one glass, one edge.
+            if (coveredBySibling(v, dp)) return;
             // A whole-screen panel is a background, not a glass piece.
             android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics();
             if (box.width() > dm.widthPixels * 0.95f && box.height() > dm.heightPixels * 0.5f) return;

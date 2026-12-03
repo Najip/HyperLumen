@@ -109,7 +109,7 @@ final class Backdrop {
             request(root);
             return null;
         }
-        if (!small(root)) lastPanel = new WeakReference<>(root);
+        if (isShade(root)) lastPanel = new WeakReference<>(root);
         if (t == null) {
             request(root);       // very first time only; afterwards pictures come from panelOpening
             return null;
@@ -207,7 +207,7 @@ final class Backdrop {
     private static long liveSince;
 
     private static void scheduleLive(final View root) {
-        if (!Conf.glassLive || !Conf.glassOn() || small(root) || !(ccRatio > 0.98f || shadeOpen)) {
+        if (!Conf.glassLive || !Conf.glassOn() || small(root) || !liveOpen(root)) {
             liveSince = 0;
             return;
         }
@@ -225,7 +225,7 @@ final class Backdrop {
                     fps >= 60 ? "max" : String.valueOf(fps)));
         }
         MAIN.postDelayed(() -> {
-            if (!Conf.glassLive || !(ccRatio > 0.98f || shadeOpen) || !screenOn(root)) return;
+            if (!Conf.glassLive || !liveOpen(root) || !screenOn(root)) return;
             if (onKeyguard(root)) return;            // lock screen uses the wallpaper
             request(root);
         }, interval);
@@ -293,7 +293,38 @@ final class Backdrop {
 
     /** A small window like the island (not a panel covering a good part of the screen). */
     private static boolean small(View root) {
-        return root.getHeight() < root.getResources().getDisplayMetrics().heightPixels * 0.3f;
+        // The island: always on screen, never refreshed live (it would capture all day).
+        String t = title(root);
+        if (t != null) return t.toLowerCase(java.util.Locale.ROOT).contains("island");
+        return root.getHeight() < root.getResources().getDisplayMetrics().heightPixels * 0.12f;
+    }
+
+    static String title(View root) {
+        try {
+            android.view.ViewGroup.LayoutParams lp = root.getLayoutParams();
+            if (lp instanceof android.view.WindowManager.LayoutParams) {
+                CharSequence t = ((android.view.WindowManager.LayoutParams) lp).getTitle();
+                if (t != null && t.length() > 0) return t.toString();
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /** Control center and the notification shade share this window; HyperOS says when it opens. */
+    private static boolean isShade(View root) {
+        String t = title(root);
+        return t != null && t.startsWith("NotificationShade");
+    }
+
+    /**
+     * Live may run for root now: the shade window while control center or the shade is fully
+     * open; any other glass window (volume / brightness popup) while some glass in it shows.
+     */
+    private static boolean liveOpen(View root) {
+        if (isShade(root)) return ccRatio > 0.98f || shadeOpen;
+        return root.isAttachedToWindow() && root.getWindowVisibility() == View.VISIBLE && root.isShown()
+                && GlassLayer.anyVisibleIn(root);
     }
 
     // ------------------------------------------------------------------ launcher: wallpaper
