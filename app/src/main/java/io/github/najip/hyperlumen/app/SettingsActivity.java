@@ -122,8 +122,10 @@ public final class SettingsActivity extends Activity {
 
 
         glass.addView(toggle("Live glass", "Videos and apps keep moving behind control center and the shade: what's behind is re-captured while a panel is open (rate below). Uses more battery while open. Protected video (Netflix etc.) shows black.", Prefs.GLASS_LIVE, false));
-        glass.addView(slider("Live refresh rate", Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF, 1, 60, "/s"));
-        glass.addView(label(null, "Pictures per second while a panel is open. 60 = as fast as the phone can (real-time). Higher = smoother, more battery while open."));
+        glass.addView(toggle("Match display refresh rate", "Live refresh follows the screen's current rate, also when HyperOS changes it (e.g. 60 to 120 Hz). Overrides the slider below.", Prefs.GLASS_LIVE_MATCH, false));
+        int maxHz = displayMaxHz();
+        glass.addView(slider("Live refresh rate", Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF, 1, maxHz, "/s"));
+        glass.addView(label(null, "Pictures per second while a panel is open, up to your display's " + maxHz + " Hz. The phone may not reach high values: Diagnostics shows the rate it gets. Higher = smoother, more battery while open."));
         glass.addView(slider("Glass resolution", Prefs.GLASS_RES, Prefs.GLASS_RES_DEF, 10, 50, "%"));
         glass.addView(label(null, "Size of the picture behind the glass. Lower = cheaper (it's blurred anyway); higher = sharper at high Clarity."));
         glass.addView(toggle("Test mode: clear windows", "Troubleshooting only. Glass becomes a plain window onto what's behind (no blur, lens or colour), so you can check it lines up. Set Clarity to 100 for a sharper picture.", Prefs.GLASS_TEST, false));
@@ -211,6 +213,17 @@ public final class SettingsActivity extends Activity {
         s.setChecked(prefs.getBoolean(key, def));
         s.setOnCheckedChangeListener((b, on) -> save(e -> e.putBoolean(key, on)));
         return s;
+    }
+
+    /** This display's highest refresh rate, for the live rate slider. */
+    private int displayMaxHz() {
+        float m = 60f;
+        try {
+            android.view.Display d = getDisplay();
+            if (d != null) for (android.view.Display.Mode mode : d.getSupportedModes()) m = Math.max(m, mode.getRefreshRate());
+        } catch (Throwable ignored) {
+        }
+        return Math.round(m);
     }
 
     private View slider(String title, String key, int def, int min, int max, String unit) {

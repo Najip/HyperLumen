@@ -27,7 +27,7 @@ final class Conf {
     static volatile boolean notif = true, cc = true, folder = true, dock = false, motion = true;
     static volatile float notifK = .7f, ccK = .8f, homeK = .7f;
     static volatile float speed = 1.1f, bounce = .15f;
-    static volatile boolean glass = true, tilt = false, island = false, glassTest = false, glassLive = false;
+    static volatile boolean glass = true, tilt = false, island = false, glassTest = false, glassLive = false, liveMatch = false;
     static volatile float clarity = .85f, lens = .5f, resolution = .3f, parallax = .4f, depth3d = .5f, gyroSens = .5f, parallaxSmooth = .3f;
     static volatile boolean gyroGravity = false, parallaxOn = true, parallaxFlip = false;
     static volatile int liveFps = 5;
@@ -87,7 +87,8 @@ final class Conf {
             island = p.getBoolean(Prefs.ISLAND_ON, false);
             glassTest = p.getBoolean(Prefs.GLASS_TEST, false);
             glassLive = p.getBoolean(Prefs.GLASS_LIVE, false);
-            liveFps = clamp(p.getInt(Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF), 1, 60);
+            liveFps = clamp(p.getInt(Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF), 1, 240);
+            liveMatch = p.getBoolean(Prefs.GLASS_LIVE_MATCH, false);
             resolution = clamp(p.getInt(Prefs.GLASS_RES, Prefs.GLASS_RES_DEF), 10, 50) / 100f;
             parallax = clamp(p.getInt(Prefs.GLASS_PARALLAX, Prefs.GLASS_PARALLAX_DEF), 0, 100) / 100f;
             depth3d = clamp(p.getInt(Prefs.GLASS_3D, Prefs.GLASS_3D_DEF), 0, 100) / 100f;

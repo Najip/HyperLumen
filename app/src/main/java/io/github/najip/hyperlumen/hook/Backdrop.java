@@ -212,8 +212,15 @@ final class Backdrop {
             return;
         }
         // Rate from the setting; 60 = "as fast as possible": the next picture right after this one.
-        int fps = Conf.liveFps;
-        long interval = fps >= 60 ? 0 : 1000L / Math.max(1, fps);
+        // The display's current refresh rate: HyperOS changes it (LTPO: 1-144 Hz) and the
+        // Display object always holds the current one, so reading it each time follows it.
+        float hz = 60f;
+        try {
+            if (root.getDisplay() != null) hz = root.getDisplay().getRefreshRate();
+        } catch (Throwable ignored) {
+        }
+        int fps = Conf.liveMatch ? Math.max(1, Math.round(hz)) : Math.min(Conf.liveFps, Math.max(1, Math.round(maxHz(root))));
+        long interval = 1000L / Math.max(1, fps);
         long now = SystemClock.uptimeMillis();
         if (liveSince == 0) {
             liveSince = now;
@@ -221,8 +228,9 @@ final class Backdrop {
         }
         if (++liveCount % 50 == 0) {
             float got = liveCount * 1000f / Math.max(1, now - liveSince);
-            Report.put("glass.live_rate", String.format(java.util.Locale.ROOT, "%.1f pictures/s (asked %s)", got,
-                    fps >= 60 ? "max" : String.valueOf(fps)));
+            Report.put("glass.live_rate", String.format(java.util.Locale.ROOT,
+                    "%.1f pictures/s (asked %d%s; display now %.0f Hz, max %.0f Hz)", got, fps,
+                    Conf.liveMatch ? ", matching display" : "", hz, maxHz(root)));
         }
         livePending = true;
         MAIN.postDelayed(() -> {
@@ -246,6 +254,20 @@ final class Backdrop {
     static void liveKick() {
         View root = lastPanel != null ? lastPanel.get() : null;
         if (root != null && !inFlight) MAIN.postDelayed(() -> scheduleLive(root), 300);
+    }
+
+    private static float maxHz;
+
+    /** The panel's highest refresh rate (from its display modes). */
+    static float maxHz(View root) {
+        if (maxHz > 0f) return maxHz;
+        float m = 60f;
+        try {
+            for (android.view.Display.Mode mode : root.getDisplay().getSupportedModes()) m = Math.max(m, mode.getRefreshRate());
+        } catch (Throwable ignored) {
+        }
+        maxHz = m;
+        return m;
     }
 
     private static boolean screenOn(View root) {

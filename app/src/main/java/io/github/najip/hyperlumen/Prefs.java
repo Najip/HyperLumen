@@ -36,8 +36,9 @@ public final class Prefs {
     public static final String GLASS_LENS = "glass_lens";          // edge refraction 0-100
     public static final int GLASS_LENS_DEF = 50;
     public static final String GLASS_LIVE = "glass_live";          // keep refreshing while a panel is open
-    public static final String GLASS_LIVE_FPS = "glass_live_fps";  // pictures a second, 60 = as fast as possible
+    public static final String GLASS_LIVE_FPS = "glass_live_fps";  // pictures a second, up to the display's max Hz
     public static final int GLASS_LIVE_FPS_DEF = 5;
+    public static final String GLASS_LIVE_MATCH = "glass_live_match";  // follow the display's current Hz
     public static final String GLASS_RES = "glass_res";            // picture size, % of the screen
     public static final int GLASS_RES_DEF = 30;
     public static final String GLASS_PARALLAX = "glass_parallax";  // gyro: scene shifts under the glass
