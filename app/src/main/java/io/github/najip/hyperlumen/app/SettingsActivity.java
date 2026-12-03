@@ -107,7 +107,7 @@ public final class SettingsActivity extends Activity {
         glass.addView(slider("Clarity", Prefs.GLASS_CLARITY, Prefs.GLASS_CLARITY_DEF, 0, 100, ""));
         glass.addView(label(null, "0 = frosted like HyperOS, 100 = almost clear. Also makes HyperOS's own tile backgrounds fainter so the glass shows through."));
         glass.addView(slider("Lens edges", Prefs.GLASS_LENS, Prefs.GLASS_LENS_DEF, 0, 100, ""));
-        glass.addView(label(null, "How strongly the edges bend what's behind them. 0 = flat glass."));
+        glass.addView(label(null, "How strongly the edges bend what's behind them. 0 = flat glass, 50 = subtle, 100 = thick lens like the KernelSU manager's liquid glass."));
         glass.addView(slider("3D bevel", Prefs.GLASS_3D, Prefs.GLASS_3D_DEF, 0, 100, ""));
         glass.addView(label(null, "Embossed edge: bright on the lit side, shaded on the other, so the glass looks thick. Works without the gyro. 0 = flat."));
         glass.addView(toggle("Gyro 3D glass", "The glass reacts to moving the phone: the light and bevel turn, a reflection glides and the scene shifts in depth. Settles back a few seconds after you hold still. The sensor runs only while glass is on screen (launcher: Premium only).", Prefs.GLASS_TILT, false));

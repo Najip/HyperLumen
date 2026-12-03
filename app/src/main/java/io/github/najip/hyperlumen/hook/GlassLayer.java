@@ -85,7 +85,10 @@ final class GlassLayer {
             + "  nIn = nIn / max(length(nIn), 0.00001);\n"
             + "  float2 n = normalize(mix(nEdge, nIn, smoothstep(0.0, lens * 1.5, -d)) + float2(0.00001));\n"
             + "  float t = clamp(-d / max(lens, 1.0), 0.0, 1.0);\n"
-            + "  float bend = (1.0 - t) * (1.0 - t);\n"
+            // Curved-glass profile (circle cross-section, like Kyant's liquid glass used by the
+            // KernelSU manager): flat in the middle, bending ever more steeply at the rim.
+            + "  float e = 1.0 - t;\n"
+            + "  float bend = 1.0 - sqrt(max(1.0 - e * e, 0.0));\n"
             + "  float mag = 0.008 + 0.05 * press;\n"
             // 3D: the scene sits below the glass (parallax), and the rim is thicker on the side
             // the phone tilts towards, like a slab of glass seen at an angle.
@@ -240,8 +243,10 @@ final class GlassLayer {
             float minSide = Math.min(r - l, b - t);
             // A thin lens rim that pulls in only a little from outside: a wide pull made the
             // colours around a tile stay in it while it scrolled.
-            float lensPx = Math.min(minSide * 0.25f, (5f + 9f * Conf.lens) * dp);
-            float refrPx = (2f + 10f * Conf.lens) * dp * Math.min(1f, minSide / (60f * dp));
+            // Lens edges 0..100: from a thin, gentle rim to a KernelSU-style thick lens (wide band,
+            // strong bend). Scaled down on small pieces so they don't turn inside out.
+            float lensPx = Math.min(minSide * (0.2f + 0.25f * Conf.lens), (5f + 25f * Conf.lens) * dp);
+            float refrPx = (2f + 42f * Conf.lens * Conf.lens) * dp * Math.min(1f, minSide / (60f * dp));
             double a = Math.toRadians(Tilt.angle(Conf.angle));
             int tier = Conf.tier;
 
@@ -251,7 +256,7 @@ final class GlassLayer {
             shader.setFloatUniform("radii", rTop, rBottom);
             shader.setFloatUniform("lens", lensPx);
             shader.setFloatUniform("refr", Conf.lens > 0f ? refrPx : 0f);
-            shader.setFloatUniform("chroma", tier >= 2 ? 0.6f * Conf.lens : 0.3f * Conf.lens);
+            shader.setFloatUniform("chroma", (tier >= 2 ? 0.7f : 0.4f) * Conf.lens);
             shader.setFloatUniform("sat", 1.25f + 0.2f * Conf.clarity);
             // Dark mode: deeper glass so white text stays readable; light mode: bright glass.
             shader.setFloatUniform("tone", night ? 0.74f : 0.97f);
