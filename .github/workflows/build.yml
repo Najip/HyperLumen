@@ -285,10 +285,19 @@ jobs:
         run: |
           set -euo pipefail
           HL_VERSION_NAME="${HL_TAG#v}"
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$APK_NAME" --dir "$RUNNER_TEMP/apk"
-          APK_PATH=$(find "$RUNNER_TEMP/apk" -name '*.apk' | head -n1)
-          [[ -n "$APK_PATH" ]] || { echo "::error::APK artifact not found"; exit 1; }
-          if [[ "$(basename "$APK_PATH")" != "$APK_NAME" ]]; then mv "$APK_PATH" "$RUNNER_TEMP/$APK_NAME"; APK_PATH="$RUNNER_TEMP/$APK_NAME"; fi
+          # The artifact is the bare APK (archive: false), which gh run download can't handle,
+          # so fetch it through the API. Older zipped artifacts are unpacked.
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q ".artifacts[] | select(.name == \"$APK_NAME\") | .id" | head -n1)
+          [[ -n "$id" ]] || { echo "::error::APK artifact $APK_NAME not found"; exit 1; }
+          APK_PATH="$RUNNER_TEMP/$APK_NAME"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/dl.bin"
+          if unzip -l "$RUNNER_TEMP/dl.bin" | grep -q ' AndroidManifest.xml$'; then
+            mv "$RUNNER_TEMP/dl.bin" "$APK_PATH"
+          else
+            unzip -p "$RUNNER_TEMP/dl.bin" '*.apk' > "$APK_PATH"
+          fi
+          [[ -s "$APK_PATH" ]] || { echo "::error::APK download is empty"; exit 1; }
+          ls -l "$APK_PATH"
           prev=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName -q '.[].tagName' | grep -vx "$HL_TAG" | head -n1 || true)
           {
             if [[ "$HL_MODE" == pre ]]; then echo "Pre-release for testing."; else echo "Release."; fi
