@@ -1,6 +1,7 @@
 package io.github.najip.hyperlumen.hook;
 
 import android.content.Context;
+import android.view.MotionEvent;
 import android.view.View;
 import android.widget.TextView;
 
@@ -407,6 +408,61 @@ final class CcHook {
 
     private static boolean sliderReported;
     private static final Map<View, ArrayList<?>> LAST_BLEND = new WeakHashMap<>();
+
+    private static long dragProbeAt;
+
+    /**
+     * Troubleshooting: while a finger is down in control center, now and then describe the
+     * brightness slider with each layer's alpha and scale (dragging it fades the panel and may
+     * scale or duplicate the slider).
+     */
+    static void sliderDragProbe(View root, MotionEvent e) {
+        if (e.getActionMasked() != MotionEvent.ACTION_MOVE) return;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (now - dragProbeAt < 1500) return;
+        dragProbeAt = now;
+        try {
+            StringBuilder b = new StringBuilder();
+            dragSearch(root, b);
+            if (b.length() > 0) Report.put("cc.slider_drag", b.toString());
+        } catch (Throwable t) {
+            Report.error("slider drag probe", t);
+        }
+    }
+
+    private static void dragSearch(View v, StringBuilder b) {
+        if (b.length() > 1400 || v.getVisibility() != View.VISIBLE) return;
+        if (v.getClass().getName().contains("ToggleSlider") || v.getClass().getName().contains("Mirror")) {
+            dragDescribe(v, 0, b);
+            b.append("| ");
+            return;
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) dragSearch(g.getChildAt(i), b);
+        }
+    }
+
+    private static void dragDescribe(View v, int depth, StringBuilder b) {
+        if (depth > 4 || b.length() > 1400) return;
+        float dp = v.getResources().getDisplayMetrics().density;
+        int[] loc = new int[2];
+        v.getLocationOnScreen(loc);
+        b.append(depth).append(':').append(v.getClass().getSimpleName()).append(' ')
+                .append(Math.round(v.getWidth() / dp)).append('x').append(Math.round(v.getHeight() / dp))
+                .append("@").append(Math.round(loc[0] / dp)).append(',').append(Math.round(loc[1] / dp));
+        if (v.getAlpha() != 1f) b.append(" a").append(Math.round(v.getAlpha() * 100));
+        if (v.getScaleX() != 1f) b.append(" s").append(Math.round(v.getScaleX() * 100));
+        if (Highlight.tracked(v)) b.append(" T");
+        GlassLayer g = GlassLayer.peek(v);
+        if (g != null && g.drawn()) b.append(" G");
+        if (v.getBackground() != null) b.append(" bg");
+        b.append("; ");
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup vg = (android.view.ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) dragDescribe(vg.getChildAt(i), depth + 1, b);
+        }
+    }
 
     /** Once: find the brightness/volume sliders in the panel and describe them for Diagnostics. */
     private static void findSliders(View any) {

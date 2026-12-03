@@ -224,11 +224,22 @@ final class Backdrop {
             Report.put("glass.live_rate", String.format(java.util.Locale.ROOT, "%.1f pictures/s (asked %s)", got,
                     fps >= 60 ? "max" : String.valueOf(fps)));
         }
+        livePending = true;
         MAIN.postDelayed(() -> {
+            livePending = false;
             if (!Conf.glassLive || !liveOpen(root) || !screenOn(root)) return;
             if (onKeyguard(root)) return;            // lock screen uses the wallpaper
             request(root);
         }, interval);
+    }
+
+    private static volatile long touchUntil;
+    private static boolean livePending;
+
+    /** A finger on a glass window: keep live going until a moment after it lifts. Main thread. */
+    static void touched(View root) {
+        touchUntil = SystemClock.uptimeMillis() + 900;
+        if (Conf.glassLive && !inFlight && !livePending && TEX.containsKey(root)) scheduleLive(root);
     }
 
     /** A panel became open: if live, start the refresh loop (it then keeps itself going). */
@@ -322,7 +333,8 @@ final class Backdrop {
      * open; any other glass window (volume / brightness popup) while some glass in it shows.
      */
     private static boolean liveOpen(View root) {
-        if (isShade(root)) return ccRatio > 0.98f || shadeOpen;
+        // Or a finger is on it: dragging brightness fades the panel out except the slider.
+        if (isShade(root)) return ccRatio > 0.98f || shadeOpen || SystemClock.uptimeMillis() < touchUntil;
         return root.isAttachedToWindow() && root.getWindowVisibility() == View.VISIBLE && root.isShown()
                 && GlassLayer.anyVisibleIn(root);
     }

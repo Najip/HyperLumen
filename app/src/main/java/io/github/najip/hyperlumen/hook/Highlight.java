@@ -108,6 +108,8 @@ final class Highlight {
                     View v = (View) c.self;
                     if (GlassLayer.ROOTS.containsKey(v)) {
                         GlassLayer.kick();       // a finger on a glass window: things will move
+                        Backdrop.touched(v);
+                        CcHook.sliderDragProbe(v, (MotionEvent) c.args[0]);
                         if (!TRACKED.containsKey(v)) return;
                     }
                     MotionEvent e = (MotionEvent) c.args[0];
