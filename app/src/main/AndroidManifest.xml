@@ -3,6 +3,9 @@
 
     <!-- Module setup for the modern Xposed API lives in src/main/resources/META-INF/xposed/.
          LSPosed shows android:label as the name and android:description as the description. -->
+    <!-- In-app updater: fetch new builds from GitHub. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".app.App"
         android:label="HyperLumen"

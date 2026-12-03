@@ -162,6 +162,8 @@ public final class SettingsActivity extends Activity {
         row.addView(button("Restart launcher", v -> root("am force-stop com.miui.home")), weight());
         act.addView(row);
 
+        updatesCard();
+
         LinearLayout dg = card("Diagnostics");
         dg.addView(label(null, "What System UI and the launcher found on this ROM. If a feature does nothing, copy this and send it to me."));
         diag = text(diagnostics(), 12, false);
@@ -331,6 +333,90 @@ public final class SettingsActivity extends Activity {
         SharedPreferences.Editor e = prefs.edit();
         edit.apply(e);
         e.apply();
+    }
+
+    // ------------------------------------------------------------------------------- updates
+
+    private Updater.Build found;
+    private TextView updStatus;
+    private Button updInstall;
+
+    private void updatesCard() {
+        LinearLayout up = card("Updates");
+        up.addView(label(null, "Installed: " + Updater.installedName(this) + " (build " + Updater.installedCode(this) + ")"));
+        up.addView(label(null, "Gets the newest build from GitHub and installs it with root, then restarts System UI and the launcher. The repo is private: paste a fine-grained token with read-only Actions access to " + Updater.REPO + "."));
+        android.widget.EditText tok = new android.widget.EditText(this);
+        tok.setHint("GitHub token (github_pat_...)");
+        tok.setSingleLine(true);
+        tok.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        tok.setText(Updater.token(this));
+        tok.setTextColor(fg());
+        tok.setHintTextColor(muted());
+        up.addView(tok);
+        updStatus = text("", 13, false);
+        updStatus.setTextColor(muted());
+        updStatus.setPadding(0, px(6), 0, px(6));
+        up.addView(updStatus);
+        LinearLayout row = new LinearLayout(this);
+        row.addView(button("Check for update", v -> {
+            Updater.setToken(this, tok.getText().toString());
+            checkUpdate();
+        }), weight());
+        row.addView(space(), new LinearLayout.LayoutParams(px(10), 1));
+        updInstall = button("Install", v -> installUpdate());
+        updInstall.setEnabled(false);
+        row.addView(updInstall, weight());
+        up.addView(row);
+    }
+
+    private void checkUpdate() {
+        updStatus.setText("Checking…");
+        updInstall.setEnabled(false);
+        new Thread(() -> {
+            String msg;
+            Updater.Build b = null;
+            try {
+                b = Updater.latest(this);
+                long have = Updater.installedCode(this);
+                if (b == null) msg = "No build with an APK found.";
+                else if (b.runNumber > have) msg = "New: " + b.name + " (build " + b.runNumber + ", "
+                        + Math.round(b.size / 1024f / 1024f * 10) / 10f + " MB)";
+                else msg = "Up to date (newest is build " + b.runNumber + ").";
+                if (b != null && b.runNumber <= have) b = null;
+            } catch (Exception e) {
+                msg = "Couldn't check: " + e.getMessage();
+            }
+            final String m = msg;
+            final Updater.Build fb = b;
+            runOnUiThread(() -> {
+                found = fb;
+                updStatus.setText(m);
+                updInstall.setEnabled(fb != null);
+            });
+        }).start();
+    }
+
+    private void installUpdate() {
+        final Updater.Build b = found;
+        if (b == null) return;
+        updInstall.setEnabled(false);
+        updStatus.setText("Downloading " + b.name + "…");
+        new Thread(() -> {
+            String msg;
+            try {
+                java.io.File apk = Updater.download(this, b);
+                runOnUiThread(() -> updStatus.setText("Installing with root… the app closes and System UI restarts."));
+                int code = Updater.install(apk);
+                msg = code == 0 ? "Installing… (if nothing happens, grant root to HyperLumen)" : "Root was refused (grant it in KernelSU/Magisk)";
+            } catch (Exception e) {
+                msg = "Update failed: " + e.getMessage();
+            }
+            final String m = msg;
+            runOnUiThread(() -> {
+                updStatus.setText(m);
+                updInstall.setEnabled(found != null);
+            });
+        }).start();
     }
 
     private void root(String cmd) {
