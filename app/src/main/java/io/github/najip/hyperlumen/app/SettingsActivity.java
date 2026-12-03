@@ -344,7 +344,7 @@ public final class SettingsActivity extends Activity {
     private void updatesCard() {
         LinearLayout up = card("Updates");
         up.addView(label(null, "Installed: " + Updater.installedName(this) + " (build " + Updater.installedCode(this) + ")"));
-        up.addView(label(null, "Gets the newest build from GitHub and installs it with root, then restarts System UI and the launcher. The repo is private: paste a fine-grained token with read-only Actions access to " + Updater.REPO + "."));
+        up.addView(label(null, "Gets the newest build from GitHub and installs it with root, then restarts System UI and the launcher. The repo is private: paste a fine-grained token with read-only Actions and Contents access to " + Updater.REPO + "."));
         android.widget.EditText tok = new android.widget.EditText(this);
         tok.setHint("GitHub token (github_pat_...)");
         tok.setSingleLine(true);
@@ -353,6 +353,27 @@ public final class SettingsActivity extends Activity {
         tok.setTextColor(fg());
         tok.setHintTextColor(muted());
         up.addView(tok);
+        // Channel: CI (every push), Pre-release, Release
+        android.widget.RadioGroup chg = new android.widget.RadioGroup(this);
+        chg.setOrientation(LinearLayout.HORIZONTAL);
+        String cur = Updater.channel(this);
+        for (int i = 0; i < Updater.CHANNELS.length; i++) {
+            android.widget.RadioButton rb = new android.widget.RadioButton(this);
+            rb.setId(1000 + i);
+            rb.setText(Updater.CHANNEL_LABELS[i]);
+            rb.setTextColor(fg());
+            chg.addView(rb);
+            if (Updater.CHANNELS[i].equals(cur)) rb.setChecked(true);
+        }
+        chg.setOnCheckedChangeListener((g, id) -> {
+            Updater.setChannel(this, Updater.CHANNELS[id - 1000]);
+            found = null;
+            updInstall.setEnabled(false);
+            updInstall.setText("Install");
+            updStatus.setText("");
+        });
+        up.addView(label(null, "Channel: CI = every push (newest, may be broken). Pre-release = test builds. Release = stable."));
+        up.addView(chg);
         updStatus = text("", 13, false);
         updStatus.setTextColor(muted());
         updStatus.setPadding(0, px(6), 0, px(6));
@@ -375,22 +396,29 @@ public final class SettingsActivity extends Activity {
         new Thread(() -> {
             String msg;
             Updater.Build b = null;
+            boolean newer = false;
             try {
                 b = Updater.latest(this);
                 long have = Updater.installedCode(this);
-                if (b == null) msg = "No build with an APK found.";
-                else if (b.runNumber > have) msg = "New: " + b.name + " (build " + b.runNumber + ", "
-                        + Math.round(b.size / 1024f / 1024f * 10) / 10f + " MB)";
-                else msg = "Up to date (newest is build " + b.runNumber + ").";
-                if (b != null && b.runNumber <= have) b = null;
+                String where = Updater.CHANNEL_LABELS[java.util.Arrays.asList(Updater.CHANNELS).indexOf(Updater.channel(this))];
+                if (b == null) msg = "No " + where + " build with an APK yet.";
+                else {
+                    newer = b.runNumber > have;
+                    String what = b.name + " (build " + b.runNumber + ", " + Math.round(b.size / 1024f / 1024f * 10) / 10f + " MB)";
+                    msg = newer ? "New " + where + ": " + what
+                            : b.runNumber == have ? "Up to date: " + what + ". You can reinstall it."
+                            : "Installed build is newer than " + where + ": " + what + ". Installing goes back to it.";
+                }
             } catch (Exception e) {
                 msg = "Couldn't check: " + e.getMessage();
             }
+            final boolean nw = newer;
             final String m = msg;
             final Updater.Build fb = b;
             runOnUiThread(() -> {
                 found = fb;
                 updStatus.setText(m);
+                updInstall.setText(fb == null || nw ? "Install" : "Install anyway");
                 updInstall.setEnabled(fb != null);
             });
         }).start();

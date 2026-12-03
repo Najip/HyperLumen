@@ -1,7 +1,10 @@
-# Builds the module APK and uploads it as a plain .apk artifact (no zip):
-#   push to a branch  -> hyperlumen-canary-v<version>-<commit>.apk
-#   push of a v* tag  -> hyperlumen-<tag>.apk
-# <version> is versionName in app/build.gradle.kts. Also checks the AGSL shaders compile.
+# Builds the module APK. Three channels, like OhMyKeymint-webui-addon (the app's updater reads them):
+#   ci       push to a branch -> artifact hyperlumen-canary-v<version>-<commit>.apk
+#   pre      manual run "pre" (or a pushed tag with a dash, v0.2.0-pre.1) -> GitHub pre-release
+#   release  manual run "release" (or a pushed tag v0.2.0) -> GitHub release, marked latest
+# Every build is also uploaded as an artifact. <version> is versionName in app/build.gradle.kts;
+# when that version is already released, the patch number goes up. Release notes carry
+# "versionCode: N", which the updater compares with the installed app. Also checks the AGSL shaders.
 #
 # Runner: my own PC (self-hosted) by default, a GitHub runner when the PC is offline, or busy
 # for longer than a GitHub runner would take (scripts/pick_runner.py). Pushes always prefer the
@@ -18,13 +21,22 @@ on:
   push:
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'Channel: ci (artifact only), pre (pre-release) or release'
+        type: choice
+        default: ci
+        options: [ci, pre, release]
+      tag:
+        description: 'Tag (e.g. v0.3.0-pre.1 or v0.3.0). Blank = automatic'
+        type: string
+        default: ''
       self_hosted:
         description: 'Prefer my own PC (self-hosted). If it is offline or busy, a GitHub runner is used when that finishes sooner. Untick = GitHub runner'
         type: boolean
         default: true
 
 permissions:
-  contents: read
+  contents: write   # publish pre-releases and releases
   actions: read
 
 jobs:
@@ -52,6 +64,10 @@ jobs:
     needs: pick
     runs-on: ${{ needs.pick.outputs.runner }}
     timeout-minutes: 30
+    outputs:
+      mode: ${{ steps.ver.outputs.mode }}
+      tag: ${{ steps.ver.outputs.tag }}
+      apk: ${{ steps.ver.outputs.apk }}
     env:
       SELF_HOSTED: ${{ needs.pick.outputs.runner == 'self-hosted' }}
     steps:
@@ -89,27 +105,57 @@ jobs:
       - uses: actions/checkout@v7
 
       # Same naming as RKP-Mfr-Auto-Match. versionCode = build number, so every build installs
-      # over the previous one.
-      - name: Version and file name
+      # over the previous one, whatever its channel.
+      - name: Channel, version and file name
+        id: ver
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IN_MODE: ${{ inputs.mode }}
+          IN_TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
           base=$(sed -n 's/.*?: "\([0-9][0-9.]*\)".*/\1/p' app/build.gradle.kts | head -n1)
           base="${base:-0.0.0}"
           short="${GITHUB_SHA::7}"
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == v* ]]; then
-            name="${GITHUB_REF_NAME#v}"
-            apk="hyperlumen-${GITHUB_REF_NAME}.apk"
-          else
+          # curl, not gh: the self-hosted PC may not have the GitHub CLI
+          tags=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$GITHUB_REPOSITORY/tags?per_page=100" \
+            | python3 -c 'import json,sys; print("\n".join(t["name"] for t in json.load(sys.stdin)))' 2>/dev/null || true)
+          has() { printf '%s\n' "$tags" | grep -qx "$1"; }
+          # A version that already has a full release moves on: 0.2.0 -> 0.2.1
+          while has "v$base"; do IFS=. read -r a b c <<< "$base"; base="$a.$b.$(( ${c:-0} + 1 ))"; done
+          mode=ci; tag=""
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            mode="${IN_MODE:-ci}"; tag="$IN_TAG"
+          elif [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" == v* ]]; then
+            tag="$GITHUB_REF_NAME"
+            if [[ "$tag" == *-* ]]; then mode=pre; else mode=release; fi
+          fi
+          if [[ "$mode" != ci && -z "$tag" ]]; then
+            if [[ "$mode" == release ]]; then tag="v$base"; else
+              n=0
+              for t in $(printf '%s\n' "$tags" | grep "^v$base-pre\." || true); do
+                k="${t##*-pre.}"; [[ "$k" =~ ^[0-9]+$ ]] && (( k > n )) && n=$k
+              done
+              tag="v$base-pre.$((n + 1))"
+            fi
+          fi
+          if [[ "$mode" == ci ]]; then
             name="${base}-canary-${short}"
             apk="hyperlumen-canary-v${base}-${short}.apk"
+          else
+            name="${tag#v}"
+            apk="hyperlumen-${tag}.apk"
           fi
           {
+            echo "HL_MODE=$mode"
+            echo "HL_TAG=$tag"
             echo "HL_VERSION_NAME=$name"
             echo "HL_VERSION_CODE=$GITHUB_RUN_NUMBER"
             echo "APK_NAME=$apk"
           } >> "$GITHUB_ENV"
-          echo "Version $name ($GITHUB_RUN_NUMBER) -> $apk"
+          echo "Channel $mode, version $name ($GITHUB_RUN_NUMBER) -> $apk"
+          { echo "mode=$mode"; echo "tag=$tag"; echo "apk=$apk"; } >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         with:
@@ -218,3 +264,53 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 30
+
+
+  # Pre-release / release: the same APK on a GitHub release, published from a GitHub runner
+  # (it has the GitHub CLI). The notes end with the versionCode, which the in-app updater reads.
+  publish:
+    name: Publish ${{ needs.build.outputs.mode }} ${{ needs.build.outputs.tag }}
+    needs: build
+    if: needs.build.outputs.mode == 'pre' || needs.build.outputs.mode == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HL_MODE: ${{ needs.build.outputs.mode }}
+          HL_TAG: ${{ needs.build.outputs.tag }}
+          APK_NAME: ${{ needs.build.outputs.apk }}
+          HL_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          HL_VERSION_NAME="${HL_TAG#v}"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$APK_NAME" --dir "$RUNNER_TEMP/apk"
+          APK_PATH=$(find "$RUNNER_TEMP/apk" -name '*.apk' | head -n1)
+          [[ -n "$APK_PATH" ]] || { echo "::error::APK artifact not found"; exit 1; }
+          if [[ "$(basename "$APK_PATH")" != "$APK_NAME" ]]; then mv "$APK_PATH" "$RUNNER_TEMP/$APK_NAME"; APK_PATH="$RUNNER_TEMP/$APK_NAME"; fi
+          prev=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName -q '.[].tagName' | grep -vx "$HL_TAG" | head -n1 || true)
+          {
+            if [[ "$HL_MODE" == pre ]]; then echo "Pre-release for testing."; else echo "Release."; fi
+            echo
+            if [[ -n "$prev" ]]; then
+              echo "Changes since $prev:"
+              gh api "repos/$GITHUB_REPOSITORY/compare/$prev...$GITHUB_SHA" -q '.commits[].commit.message | split("\n")[0] | "- " + .' 2>/dev/null || true
+              echo
+            fi
+            echo "Install: HyperLumen > Updates, or this APK. Then restart System UI."
+            echo
+            echo "version: $HL_VERSION_NAME"
+            echo "versionCode: $HL_VERSION_CODE"
+            echo "commit: $GITHUB_SHA"
+          } > "$RUNNER_TEMP/notes.md"
+          flags=(--prerelease)
+          [[ "$HL_MODE" == release ]] && flags=(--latest)
+          if gh release view "$HL_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$HL_TAG" "$APK_PATH" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$HL_TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/notes.md" \
+              $([[ "$HL_MODE" == release ]] && echo --prerelease=false --latest || echo --prerelease)
+          else
+            gh release create "$HL_TAG" "$APK_PATH" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "HyperLumen $HL_TAG" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+          fi

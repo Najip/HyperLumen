@@ -27,16 +27,33 @@ import java.util.zip.ZipFile;
  *
  * Builds are numbered by the workflow run (versionCode = run_number), so "newer" is simply a
  * higher run number than the installed versionCode.
+ *
+ * Three channels, as in OhMyKeymint-webui-addon:
+ *   ci       newest successful Actions build of main (artifact; every push)
+ *   pre      newest GitHub pre-release
+ *   release  latest GitHub release
+ * Release notes carry "versionCode: N" (written by the workflow); the APK is the release asset.
  */
 final class Updater {
     static final String REPO = "Najip/HyperLumen";
     private static final String API = "https://api.github.com/repos/" + REPO;
     private static final String FILE = "updater";
     private static final String KEY_TOKEN = "token";
+    private static final String KEY_CHANNEL = "channel";
+    static final String[] CHANNELS = {"ci", "pre", "release"};
+    static final String[] CHANNEL_LABELS = {"CI", "Pre-release", "Release"};
 
     static final class Build {
-        long runNumber, artifactId, size;
-        String name, sha;
+        long runNumber, artifactId, assetId, size;
+        String name, sha, tag;
+    }
+
+    static String channel(Context c) {
+        return prefs(c).getString(KEY_CHANNEL, "ci");
+    }
+
+    static void setChannel(Context c, String ch) {
+        prefs(c).edit().putString(KEY_CHANNEL, ch).apply();
     }
 
     static String token(Context c) {
@@ -68,8 +85,53 @@ final class Updater {
         }
     }
 
-    /** Newest successful build of main that has an APK. Network: call off the main thread. */
+    /** Newest build on the chosen channel. Network: call off the main thread. */
     static Build latest(Context c) throws Exception {
+        String ch = channel(c);
+        if ("ci".equals(ch)) return latestCi(c);
+        JSONObject rel = null;
+        if ("release".equals(ch)) {
+            try {
+                rel = new JSONObject(get(c, API + "/releases/latest"));
+            } catch (Exception e) {
+                if (String.valueOf(e.getMessage()).startsWith("repo not found")) {
+                    // /releases/latest is 404 both for "no release yet" and a bad token: tell them apart.
+                    get(c, API);
+                    return null;
+                }
+                throw e;
+            }
+        } else {
+            JSONArray arr = new JSONArray(get(c, API + "/releases?per_page=20"));
+            for (int i = 0; i < arr.length() && rel == null; i++) {
+                JSONObject r = arr.getJSONObject(i);
+                if (r.optBoolean("prerelease") && !r.optBoolean("draft")) rel = r;
+            }
+        }
+        return rel == null ? null : fromRelease(rel);
+    }
+
+    private static Build fromRelease(JSONObject rel) throws Exception {
+        JSONArray assets = rel.getJSONArray("assets");
+        for (int j = 0; j < assets.length(); j++) {
+            JSONObject a = assets.getJSONObject(j);
+            if (!a.getString("name").endsWith(".apk")) continue;
+            Build b = new Build();
+            b.tag = rel.getString("tag_name");
+            b.assetId = a.getLong("id");
+            b.name = a.getString("name");
+            b.size = a.optLong("size");
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("versionCode:\\s*(\\d+)")
+                    .matcher(rel.optString("body", ""));
+            b.runNumber = m.find() ? Long.parseLong(m.group(1)) : 0;
+            String sha = rel.optString("target_commitish", "");
+            b.sha = sha.length() >= 7 ? sha.substring(0, 7) : sha;
+            return b;
+        }
+        return null;
+    }
+
+    private static Build latestCi(Context c) throws Exception {
         JSONObject runs = new JSONObject(get(c, API + "/actions/runs?branch=main&status=success&per_page=10"));
         JSONArray arr = runs.getJSONArray("workflow_runs");
         for (int i = 0; i < arr.length(); i++) {
@@ -97,7 +159,11 @@ final class Updater {
      * older zipped ones are unpacked.
      */
     static File download(Context c, Build b) throws Exception {
-        HttpURLConnection con = open(c, API + "/actions/artifacts/" + b.artifactId + "/zip", true);
+        HttpURLConnection con = b.assetId != 0
+                ? open(c, API + "/releases/assets/" + b.assetId, true)
+                : open(c, API + "/actions/artifacts/" + b.artifactId + "/zip", true);
+        // A release asset comes as the file itself when asked for octet-stream.
+        if (b.assetId != 0) con.setRequestProperty("Accept", "application/octet-stream");
         con.setInstanceFollowRedirects(false);
         int code = con.getResponseCode();
         if (code == 302 || code == 301 || code == 307) {
