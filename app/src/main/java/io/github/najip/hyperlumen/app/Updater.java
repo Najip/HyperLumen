@@ -18,21 +18,19 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 /**
- * In-app updater: newest successful CI build of main (GitHub Actions artifact), installed with
- * root (pm install), then System UI and the launcher restarted so LSPosed loads it.
+ * In-app updater: the newest build of a channel (a GitHub release with the APK attached),
+ * installed with root (pm install), then System UI and the launcher restarted so LSPosed loads it.
  *
  * The repo is private, so GitHub's API needs a token: a fine-grained personal access token with
- * read-only "Actions" (and "Contents", "Metadata") on this repo only. It's kept in this app's
- * own private storage, never in the settings shared with System UI.
+ * read-only "Contents" (and "Metadata") on this repo only. It's kept in this app's own private
+ * storage, never in the settings shared with System UI.
  *
- * Builds are numbered by the workflow run (versionCode = run_number), so "newer" is simply a
- * higher run number than the installed versionCode.
- *
- * Three channels, as in OhMyKeymint-webui-addon:
- *   ci       newest successful Actions build of main (artifact; every push)
- *   pre      newest GitHub pre-release
- *   release  latest GitHub release
- * Release notes carry "versionCode: N" (written by the workflow); the APK is the release asset.
+ * Three channels, as in RKP-Mfr-Auto-Match and OhMyKeymint-webui-addon:
+ *   ci       canary: the rolling pre-release of main, tag vX.Y.Z-canary-<commit>-b<run> (every push)
+ *   pre      newest GitHub pre-release that is not a canary (vX.Y.Z-pre.N)
+ *   release  latest GitHub release (vX.Y.Z)
+ * Release notes end with "version: ..." and "versionCode: N" (written by the workflow). versionCode
+ * is time based and always increasing, so "newer" is simply a higher one than the installed app's.
  */
 final class Updater {
     static final String REPO = "Najip/HyperLumen";
@@ -41,11 +39,11 @@ final class Updater {
     private static final String KEY_TOKEN = "token";
     private static final String KEY_CHANNEL = "channel";
     static final String[] CHANNELS = {"ci", "pre", "release"};
-    static final String[] CHANNEL_LABELS = {"CI", "Pre-release", "Release"};
+    static final String[] CHANNEL_LABELS = {"Canary", "Pre-release", "Release"};
 
     static final class Build {
-        long runNumber, artifactId, assetId, size;
-        String name, sha, tag;
+        long code, assetId, size;       // code = versionCode from the release notes (0 = not stated)
+        String name, version, tag;      // APK file name, version (v0.2.1-canary-abc1234), release tag
     }
 
     static String channel(Context c) {
@@ -88,9 +86,8 @@ final class Updater {
     /** Newest build on the chosen channel. Network: call off the main thread. */
     static Build latest(Context c) throws Exception {
         String ch = channel(c);
-        if ("ci".equals(ch)) return latestCi(c);
-        JSONObject rel = null;
         if ("release".equals(ch)) {
+            JSONObject rel;
             try {
                 rel = new JSONObject(get(c, API + "/releases/latest"));
             } catch (Exception e) {
@@ -101,14 +98,19 @@ final class Updater {
                 }
                 throw e;
             }
-        } else {
-            JSONArray arr = new JSONArray(get(c, API + "/releases?per_page=20"));
-            for (int i = 0; i < arr.length() && rel == null; i++) {
-                JSONObject r = arr.getJSONObject(i);
-                if (r.optBoolean("prerelease") && !r.optBoolean("draft")) rel = r;
-            }
+            return fromRelease(rel);
         }
-        return rel == null ? null : fromRelease(rel);
+        // Canary builds are pre-releases too; the tag tells them apart. Newest first.
+        boolean canary = "ci".equals(ch);
+        JSONArray arr = new JSONArray(get(c, API + "/releases?per_page=30"));
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject r = arr.getJSONObject(i);
+            if (r.optBoolean("draft") || !r.optBoolean("prerelease")) continue;
+            if (r.optString("tag_name", "").contains("-canary-") != canary) continue;
+            Build b = fromRelease(r);
+            if (b != null) return b;
+        }
+        return null;
     }
 
     private static Build fromRelease(JSONObject rel) throws Exception {
@@ -121,50 +123,24 @@ final class Updater {
             b.assetId = a.getLong("id");
             b.name = a.getString("name");
             b.size = a.optLong("size");
-            java.util.regex.Matcher m = java.util.regex.Pattern.compile("versionCode:\\s*(\\d+)")
-                    .matcher(rel.optString("body", ""));
-            b.runNumber = m.find() ? Long.parseLong(m.group(1)) : 0;
-            String sha = rel.optString("target_commitish", "");
-            b.sha = sha.length() >= 7 ? sha.substring(0, 7) : sha;
+            String notes = rel.optString("body", "");
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("versionCode:\\s*(\\d+)").matcher(notes);
+            b.code = m.find() ? Long.parseLong(m.group(1)) : 0;
+            m = java.util.regex.Pattern.compile("(?m)^version:\\s*(\\S+)").matcher(notes);
+            b.version = m.find() ? m.group(1) : b.tag;
             return b;
         }
         return null;
     }
 
-    private static Build latestCi(Context c) throws Exception {
-        JSONObject runs = new JSONObject(get(c, API + "/actions/runs?branch=main&status=success&per_page=10"));
-        JSONArray arr = runs.getJSONArray("workflow_runs");
-        for (int i = 0; i < arr.length(); i++) {
-            JSONObject run = arr.getJSONObject(i);
-            JSONObject arts = new JSONObject(get(c, API + "/actions/runs/" + run.getLong("id") + "/artifacts"));
-            JSONArray list = arts.getJSONArray("artifacts");
-            for (int j = 0; j < list.length(); j++) {
-                JSONObject a = list.getJSONObject(j);
-                if (a.optBoolean("expired") || !a.getString("name").endsWith(".apk")) continue;
-                Build b = new Build();
-                b.runNumber = run.getLong("run_number");
-                String sha = run.optString("head_sha", "");
-                b.sha = sha.length() >= 7 ? sha.substring(0, 7) : sha;
-                b.artifactId = a.getLong("id");
-                b.name = a.getString("name");
-                b.size = a.optLong("size_in_bytes");
-                return b;
-            }
-        }
-        return null;
-    }
-
     /**
-     * Download to the app's cache. GitHub answers with a redirect to storage that must be
-     * fetched without our token. Artifacts uploaded as plain files come as the APK itself;
-     * older zipped ones are unpacked.
+     * Download the release's APK to the app's cache. GitHub answers with a redirect to storage
+     * that must be fetched without our token.
      */
     static File download(Context c, Build b) throws Exception {
-        HttpURLConnection con = b.assetId != 0
-                ? open(c, API + "/releases/assets/" + b.assetId, true)
-                : open(c, API + "/actions/artifacts/" + b.artifactId + "/zip", true);
+        HttpURLConnection con = open(c, API + "/releases/assets/" + b.assetId, true);
         // A release asset comes as the file itself when asked for octet-stream.
-        if (b.assetId != 0) con.setRequestProperty("Accept", "application/octet-stream");
+        con.setRequestProperty("Accept", "application/octet-stream");
         con.setInstanceFollowRedirects(false);
         int code = con.getResponseCode();
         if (code == 302 || code == 301 || code == 307) {

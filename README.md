@@ -30,7 +30,7 @@ retaking it while a panel is open.
 
 Needs LSPosed with the modern Xposed API (API 101 or newer).
 
-1. Download the APK from the latest run in the **Actions** tab (artifact `HyperLumen-apk`).
+1. Download the APK from **Releases**. The canary release is the newest build of `main`.
 2. Install it and enable **HyperLumen** in LSPosed. The scopes (System UI, System UI plugin,
    System launcher) are set by the module.
 3. Open HyperLumen and tap **Restart System UI** and **Restart launcher** (needs root).
@@ -55,8 +55,13 @@ Each feature turns itself off if its hook isn't found, so System UI keeps workin
 
 ## Build
 
-Every push builds with GitHub Actions on my own PC (self-hosted runner), or on a GitHub
-runner when the PC is offline or busy. A manual run (**Actions → Build → Run workflow**) has a
-box to untick for a GitHub runner. See the top of `.github/workflows/build.yml` for secrets.
+Every push to `main` builds with GitHub Actions on my own PC (self-hosted runner), or on a GitHub
+runner when the PC is offline or busy, and is published as the rolling **canary** release. A manual
+run (**Actions → Build → Run workflow**) makes a pre-release or release, and has a box to untick
+for a GitHub runner. See the top of `.github/workflows/build.yml` for secrets.
+
+Versions count up by themselves: after `v0.2.0` is released, the next builds are
+`v0.2.1-canary-<commit>`, `v0.2.1-pre.1` and `v0.2.1`. To start a new line (say 0.3.0), change
+`baseVersion` in `app/build.gradle.kts`.
 
 Locally: `./gradlew assembleRelease` (Android SDK 35, JDK 17).

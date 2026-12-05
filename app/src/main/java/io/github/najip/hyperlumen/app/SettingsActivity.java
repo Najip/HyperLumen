@@ -932,7 +932,7 @@ public final class SettingsActivity extends Activity {
     private void updatesCard() {
         LinearLayout up = card("Updates");
         up.addView(note("Gets the newest build from GitHub and installs it with root, then restarts System UI and the launcher. "
-                + "The repo is private: paste a fine-grained token with read-only Actions and Contents access to " + Updater.REPO + "."));
+                + "The repo is private: paste a fine-grained token with read-only Contents access to " + Updater.REPO + "."));
         final EditText tok = new EditText(this);
         tok.setHint("GitHub token (github_pat_...)");
         tok.setSingleLine(true);
@@ -945,8 +945,8 @@ public final class SettingsActivity extends Activity {
         tok.setBackground(round(cInset, 14));
         up.addView(tok, topMargin(8));
 
-        // Channel: CI (every push), Pre-release, Release
-        final String[] about = {"Every push. Newest, may be broken.", "Test builds before a release.", "Stable releases."};
+        // Channel: Canary (every push to main), Pre-release, Release
+        final String[] about = {"Every push to main. Newest, may be broken.", "Test builds before a release.", "Stable releases."};
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setPadding(px(4), px(4), px(4), px(4));
@@ -1021,10 +1021,10 @@ public final class SettingsActivity extends Activity {
                 String where = Updater.CHANNEL_LABELS[Math.max(0, at)];
                 if (b == null) msg = "No " + where + " build with an APK yet.";
                 else {
-                    newer = b.runNumber > have;
-                    String what = b.name + " (build " + b.runNumber + ", " + Math.round(b.size / 1024f / 1024f * 10) / 10f + " MB)";
+                    newer = b.code > have;
+                    String what = b.version + " (" + Math.round(b.size / 1024f / 1024f * 10) / 10f + " MB)";
                     msg = newer ? "New " + where + ": " + what
-                            : b.runNumber == have ? "Up to date: " + what + ". You can reinstall it."
+                            : b.code == have ? "Up to date: " + what + ". You can reinstall it."
                             : "Installed build is newer than " + where + ": " + what + ". Installing goes back to it.";
                 }
             } catch (Exception e) {
@@ -1045,7 +1045,7 @@ public final class SettingsActivity extends Activity {
         final Updater.Build b = found;
         if (b == null) return;
         setInstall("Install", false);
-        updStatus.setText("Downloading " + b.name + "…");
+        updStatus.setText("Downloading " + b.version + "…");
         new Thread(() -> {
             String msg;
             try {
