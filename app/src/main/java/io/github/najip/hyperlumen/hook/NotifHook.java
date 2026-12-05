@@ -158,6 +158,7 @@ final class NotifHook {
         // own, which made stacked lines) and a soft separator at their top.
         GlassLayer g = GlassLayer.of(v);
         g.text = true;          // a notification is text on glass: the frosted, adaptive kind
+        g.edgeScale = 1f;
         if (cards()) {
             int role = role(v);
             // Diagnostics: what the shade is made of. "closed group card" staying 0 while groups
@@ -181,6 +182,7 @@ final class NotifHook {
                 if (cb - ct < 24 * dp) return;
                 float cr = Math.min(cardRadius > 0f ? cardRadius : 20 * dp, (cb - ct) / 2f);
                 g.style = 0;
+                g.edgeScale = 0.4f;     // quiet edges: side by side, bright ones read as lines
                 if (g.draw(v, c, 0, ct, w, cb, cr, cr, k * 0.6f)) return;
                 float childSheen = tier >= 1 ? k * (tier >= 2 ? 0.8f : 0.5f) : 0f;
                 rim.draw(c, 0, ct, w, cb, cr, cr, Conf.strokeWidth * dp, Tilt.angle(Conf.angle),

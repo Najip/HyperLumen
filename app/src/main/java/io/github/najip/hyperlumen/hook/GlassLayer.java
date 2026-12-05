@@ -200,10 +200,16 @@ final class GlassLayer {
     private int tint;
     // What the "settings" uniforms were last sent for (see draw).
     private int uGen = -1, uStyle;
-    private float uL, uT, uR, uB, uRt, uRb, uK, uDp;
+    private float uL, uT, uR, uB, uRt, uRb, uK, uDp, uES = 1f;
     private boolean uNight;
     /** Text sits on this glass (a notification, a card): the frosted picture and adaptive tint. */
     boolean text;
+    /**
+     * Scales the lit edge and glints, 0..1. The spec recipe has a floor (0.35 + 0.65k), so a low
+     * strength alone can't quiet an edge: cards packed together (a group's notifications) set
+     * this low, or their bright top edges read as separator lines - the look this replaces.
+     */
+    float edgeScale = 1f;
     private boolean boundFrost, uText;
     /** How solid the glass is drawn, 0..1 (a folder's glass fades with HyperOS's own plate). */
     float alpha = 1f;
@@ -317,9 +323,10 @@ final class GlassLayer {
             // of pieces a frame, so these are sent again only when one of those changed.
             int gen = Conf.gen;
             if (uGen != gen || uL != l || uT != t || uR != r || uB != b || uRt != rTop || uRb != rBottom
-                    || uK != k || uDp != dp || uNight != night || uStyle != style || uText != text) {
+                    || uK != k || uDp != dp || uNight != night || uStyle != style || uText != text
+                    || uES != edgeScale) {
                 uGen = gen; uL = l; uT = t; uR = r; uB = b; uRt = rTop; uRb = rBottom;
-                uK = k; uDp = dp; uNight = night; uStyle = style; uText = text;
+                uK = k; uDp = dp; uNight = night; uStyle = style; uText = text; uES = edgeScale;
                 float minSide = Math.min(r - l, b - t);
                 // Lens edges 0..100: from a thin, gentle rim to a KernelSU-style thick lens (wide
                 // band, strong bend). Scaled down on small pieces so they don't turn inside out.
@@ -362,8 +369,8 @@ final class GlassLayer {
                 } else {
                     shader.setFloatUniform("refr", Conf.lens > 0f ? refrPx : 0f);
                     shader.setFloatUniform("chroma", (tier >= 2 ? 0.7f : 0.4f) * Conf.lens);
-                    shader.setFloatUniform("spec", style == 2 ? Math.min(1f, 0.2f + 0.4f * k)
-                            : Math.min(1f, 0.35f + 0.65f * k));
+                    shader.setFloatUniform("spec", edgeScale * (style == 2 ? Math.min(1f, 0.2f + 0.4f * k)
+                            : Math.min(1f, 0.35f + 0.65f * k)));
                 }
             }
             paint.setAlpha(Math.round(255 * Math.max(0f, Math.min(1f, alpha))));
