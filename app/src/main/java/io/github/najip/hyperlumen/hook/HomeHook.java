@@ -126,6 +126,22 @@ final class HomeHook {
                     folderLayer((View) c.self);
                 }
             })) how.append(cling.getName()).append(' ');
+            // The start of the closing animation, so the panel can leave with it. The name
+            // differs between launcher versions; the first one that exists wins.
+            for (String closer : new String[]{"closeFolder", "close", "startCloseFolderAnimation", "hideFolder", "onBackPressed"}) {
+                int hooked = X.hookAllUp(cling, closer, new X.Hook() {
+                    @Override
+                    public void before(X.Call c) {
+                        if (!(c.self instanceof View)) return;
+                        View fv = byClassName((View) c.self, "FolderView", 0);
+                        if (fv != null) Highlight.panelClosing(fv);
+                    }
+                });
+                if (hooked > 0) {
+                    Report.put("home.folder_close", closer);
+                    break;
+                }
+            }
         }
         Report.put("home.folder_panel", how.length() > 0 ? "watching " + how.toString().trim() : "folder layer not found");
     }

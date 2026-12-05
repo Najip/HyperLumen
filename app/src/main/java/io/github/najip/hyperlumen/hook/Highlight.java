@@ -57,6 +57,15 @@ final class Highlight {
         s.apply();
     }
 
+    /** The folder this panel sits in is closing: shrink and fade the panel out. */
+    static void panelClosing(View v) {
+        Spec s = TRACKED.get(v);
+        if (s != null && s.panelCloseAt == 0) {
+            s.panelCloseAt = android.os.SystemClock.uptimeMillis();
+            v.invalidate();
+        }
+    }
+
     static boolean tracked(View v) {
         return TRACKED.containsKey(v);
     }
@@ -435,15 +444,27 @@ final class Highlight {
             } else if (kind == PANEL) {
                 long now = android.os.SystemClock.uptimeMillis();
                 boolean shown = v.isShown();
-                if (shown && !panelWasShown) panelOpenAt = now;     // the folder was just opened
-                panelWasShown = shown;
-                float bloom = Math.min(1f, (now - panelOpenAt) / 240f);
-                bloom = 1f - (1f - bloom) * (1f - bloom);
-                if (bloom < 1f) {
-                    box.inset(box.width() * 0.07f * (1f - bloom), box.height() * 0.07f * (1f - bloom));
-                    v.postInvalidateOnAnimation();
+                if (shown && !panelWasShown) {
+                    panelOpenAt = now;          // the folder was just opened
+                    panelCloseAt = 0;
                 }
-                a = panelAlpha * (0.2f + 0.8f * bloom);
+                panelWasShown = shown;
+                if (panelCloseAt > 0) {
+                    // The folder is closing: shrink and fade, roughly with the flying icons.
+                    float out = Math.min(1f, (now - panelCloseAt) / 220f);
+                    out = 1f - (1f - out) * (1f - out);
+                    box.inset(box.width() * 0.30f * out, box.height() * 0.30f * out);
+                    a = panelAlpha * (1f - out);
+                    if (out < 1f) v.postInvalidateOnAnimation();
+                } else {
+                    float bloom = panelOpenAt == 0 ? 1f : Math.min(1f, (now - panelOpenAt) / 300f);
+                    bloom = 1f - (1f - bloom) * (1f - bloom);
+                    if (bloom < 1f) {
+                        box.inset(box.width() * 0.30f * (1f - bloom), box.height() * 0.30f * (1f - bloom));
+                        v.postInvalidateOnAnimation();
+                    }
+                    a = panelAlpha * bloom;
+                }
             }
             g.alpha = a;
             // Control center: a card with words on it gets the frosted, adaptive glass; a round
@@ -568,10 +589,13 @@ final class Highlight {
         private int iconCount;
         /** PANEL: how visible the icons it wraps are right now (they fade in as a folder opens). */
         private float panelAlpha = 1f;
-        // PANEL: our own open animation. HyperOS 3 shows a folder almost at once, so a panel
-        // that only follows it pops; ours blooms in over 240 ms from slightly smaller and
-        // transparent. Closing is covered by panelAlpha: the panel leaves with the icons.
+        // PANEL: our own open and close animation. HyperOS 3 doesn't animate the folder's own
+        // grid at all - the flying icons of its transition are copies drawn by an overlay while
+        // the grid snaps in and out - so a panel can only move by animating itself: in over
+        // 300 ms from small and transparent, and out again when the folder starts to close
+        // (HomeHook tells us through panelClosing).
         private long panelOpenAt;
+        long panelCloseAt;
         private boolean panelWasShown;
 
         /**
