@@ -427,42 +427,72 @@ final class Highlight {
             android.util.DisplayMetrics dm = v.getResources().getDisplayMetrics();
             if (box.width() > dm.widthPixels * 0.95f && box.height() > dm.heightPixels * 0.5f) return;
             float sx = v.getScrollX(), sy = v.getScrollY();
-            glassDrawn = GlassLayer.of(v).draw(v, c, box.left + sx, box.top + sy, box.right + sx, box.bottom + sy,
-                    radius, radius, strength(kind));
-            if (kind == FOLDER && v instanceof ImageView) plate((ImageView) v, glassDrawn);
+            GlassLayer g = GlassLayer.of(v);
+            boolean isPlate = kind == FOLDER && v instanceof ImageView;
+            g.alpha = isPlate ? plateOpacity((ImageView) v) : 1f;
+            if (g.alpha <= 0.01f) {
+                glassDrawn = true;      // faded out with the plate: nothing to draw, and no rim either
+            } else {
+                glassDrawn = g.draw(v, c, box.left + sx, box.top + sy, box.right + sx, box.bottom + sy,
+                        radius, radius, strength(kind));
+            }
+            if (isPlate) plate((ImageView) v, glassDrawn);
         }
 
         // ---------------------------------------------------------------- folder icon's plate
         //
         // A folder icon's image is HyperOS's own plate (the frosted square behind the little
-        // icons, which are separate views). It is drawn over our glass and hid most of it. While
-        // the glass draws, the plate is hidden; without glass (or switched off) it is put back
-        // exactly. Set once per change, never per frame.
+        // icons, which are separate views). Our glass takes its place: the plate is made
+        // invisible with a colour filter, and put back exactly without glass.
+        //
+        // Its alpha is left alone, and the glass is drawn as solid as the plate would be. So
+        // whatever HyperOS does to the plate while a folder opens and closes (fading it out and
+        // back in), the glass does too, instead of popping in and out at full strength.
+        private static final ColorFilter HIDE =
+                new android.graphics.PorterDuffColorFilter(0, android.graphics.PorterDuff.Mode.SRC);
         private java.lang.ref.WeakReference<Drawable> plateRef;
-        private int plateAlpha = -1;
-        private float plateClarity = -1f;
+        private ColorFilter plateFilter;
 
-        private void plate(ImageView iv, boolean fade) {
+        private static float plateOpacity(ImageView iv) {
+            Drawable d = iv.getDrawable();
+            return d != null ? d.getAlpha() / 255f : 1f;
+        }
+
+        private void plate(ImageView iv, boolean hide) {
             Drawable d = iv.getDrawable();
             Drawable had = plateRef != null ? plateRef.get() : null;
-            if (had != d) {                    // HyperOS gave the icon a new image (theme, wallpaper)
-                plateRef = null;
-                plateAlpha = -1;
-            }
-            if (!fade) {
+            if (had != null && had != d) restorePlate();    // HyperOS gave the icon a new image
+            if (!hide) {
                 restorePlate();
                 return;
             }
-            if (d == null || (plateAlpha >= 0 && plateClarity == Conf.clarity)) return;
-            if (plateAlpha < 0) {
-                d = d.mutate();                // its alpha must not leak to other icons' plates
-                plateAlpha = d.getAlpha();
-                plateRef = new java.lang.ref.WeakReference<>(d);
+            if (d == null || d.getColorFilter() == HIDE) return;
+            if (plateRef == null) d = d.mutate();           // its filter must not leak to other pictures
+            plateFilter = d.getColorFilter();               // also when HyperOS set a new one over ours
+            plateRef = new java.lang.ref.WeakReference<>(d);
+            setFilterQuietly(d, HIDE);
+        }
+
+        void restorePlate() {
+            Drawable d = plateRef != null ? plateRef.get() : null;
+            if (d != null && d.getColorFilter() == HIDE) {
+                setFilterQuietly(d, plateFilter);
+                View v = host.get();
+                if (v != null) v.invalidate();
             }
-            plateClarity = Conf.clarity;
-            // Gone while the glass draws, not just fainter: what was left of it showed at the
-            // corners of big folders, whose plate isn't rounded quite like our glass.
-            setAlphaQuietly(d, 0);
+            plateRef = null;
+            plateFilter = null;
+        }
+
+        /** Like setAlphaQuietly: changed in the middle of the view's draw, so without telling it. */
+        private static void setFilterQuietly(Drawable d, ColorFilter f) {
+            Drawable.Callback cb = d.getCallback();
+            d.setCallback(null);
+            try {
+                d.setColorFilter(f);
+            } finally {
+                d.setCallback(cb);
+            }
         }
 
         private static boolean bigReported;
@@ -477,18 +507,6 @@ final class Highlight {
                     + ", glass " + Math.round(box.left) + "," + Math.round(box.top) + "-" + Math.round(box.right) + ","
                     + Math.round(box.bottom) + ", bg " + (iv.getBackground() != null ? iv.getBackground().getClass().getSimpleName() : "none")
                     + ", scale " + iv.getScaleX() + ", parent " + (iv.getParent() != null ? iv.getParent().getClass().getSimpleName() : "?"));
-        }
-
-        void restorePlate() {
-            Drawable d = plateRef != null ? plateRef.get() : null;
-            if (d != null && plateAlpha >= 0) {
-                setAlphaQuietly(d, plateAlpha);
-                View v = host.get();
-                if (v != null) v.invalidate();
-            }
-            plateRef = null;
-            plateAlpha = -1;
-            plateClarity = -1f;
         }
 
         // ---------------------------------------------------------------- dock bar, folder panel

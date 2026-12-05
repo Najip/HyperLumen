@@ -99,15 +99,11 @@ final class HomeHook {
     }
 
     /**
-     * An opened folder. HyperOS 3 draws no panel behind its icons; ours is a glass panel that
-     * wraps them (Highlight.PANEL works out its shape from the icons each time it draws, so all
-     * that's needed here is to find the view the opened folder lives in).
-     *
-     * Two ways in, whichever this launcher has: the folder layer itself as it is built
-     * (FolderCling, under either of its two package names), and the launcher opening a folder
-     * (openFolder; the layer is what getFolderCling returns). Methods are looked up one by one by
-     * their exact signature: listing all of Launcher's methods fails on this ROM, because some
-     * mention classes it doesn't ship.
+     * An opened folder. HyperOS 3 draws no panel behind its icons, and a first try at drawing one
+     * (wrapped around the icons) came out as a full-screen outline that popped in and out with
+     * no transition, so it is off again. What is left is the groundwork for doing it properly:
+     * the first time a folder is shown, Diagnostics gets what the folder layer is made of and
+     * where its icons are, which is what the panel's shape and timing have to come from.
      */
     private static void launcher(ClassLoader cl) {
         StringBuilder how = new StringBuilder();
@@ -118,81 +114,62 @@ final class HomeHook {
             if (built != null && X.hook(built, new X.Hook() {
                 @Override
                 public boolean skip(Object self) {
-                    return !cling.isInstance(self);     // the method may be View's own
+                    return treeReported || !cling.isInstance(self);     // the method may be View's own
                 }
 
                 @Override
                 public void after(X.Call c) {
                     folderLayer((View) c.self);
                 }
-            })) how.append("layer ").append(cling.getSimpleName()).append("; ");
+            })) how.append(cling.getName()).append(' ');
         }
-        Class<?> launcher = X.cls(LAUNCHER, cl);
-        Class<?> info = X.cls("com.miui.home.launcher.FolderInfo", cl);
-        if (launcher != null && info != null) {
-            Method open = X.method(launcher, "openFolder", info, View.class);
-            final Method cling = X.method(launcher, "getFolderCling");
-            if (open != null && cling != null && X.hook(open, new X.Hook() {
-                @Override
-                public void after(X.Call c) throws Throwable {
-                    Object root = cling.invoke(c.self);
-                    if (root instanceof View) folderLayer((View) root);
-                }
-            })) how.append("openFolder; ");
-        }
-        Report.put("home.folder_panel", how.length() > 0 ? how.toString().trim() : "no way in found");
+        Report.put("home.folder_panel", how.length() > 0 ? "off; watching " + how.toString().trim() : "off; folder layer not found");
     }
 
     private static boolean treeReported;
 
-    /** root = the layer an opened folder is shown in. Its panel goes on the folder view inside it. */
+    /** root = the layer an opened folder is shown in: describe it once, when a folder is showing. */
     private static void folderLayer(final View root) {
-        final Runnable attach = () -> {
-            try {
-                View host = folderView(root, 0);
-                Highlight.attach(host != null ? host : root, Highlight.PANEL);
-                if (!treeReported && root.getWidth() > 0 && root.isShown()) {
-                    treeReported = true;
+        root.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override
+            public void onGlobalLayout() {
+                if (treeReported || root.getWidth() <= 0 || !root.isShown()) return;
+                treeReported = true;
+                try {
                     StringBuilder b = new StringBuilder();
                     describe(root, 0, b);
-                    Report.put("home.folder_tree", b.toString());
+                    // Diagnostics lines are short: send it in pieces.
+                    for (int i = 0, part = 1; i < b.length() && part <= 4; i += 380, part++) {
+                        Report.put("home.folder_tree" + part, b.substring(i, Math.min(b.length(), i + 380)));
+                    }
+                } catch (Throwable t) {
+                    Report.error("folder tree", t);
                 }
-            } catch (Throwable t) {
-                Report.error("folder panel", t);
             }
-        };
-        root.post(attach);
-        root.postDelayed(attach, 400);       // again once it is laid out and showing (for the report)
+        });
     }
 
-    /** The launcher's Folder view inside the layer (class ...Folder, or a subclass of it). */
-    private static View folderView(View v, int depth) {
-        for (Class<?> c = v.getClass(); c != null && c != View.class; c = c.getSuperclass()) {
-            if (c.getName().endsWith(".Folder")) return v;
-        }
-        if (v instanceof ViewGroup && depth < 3) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                View f = folderView(g.getChildAt(i), depth + 1);
-                if (f != null) return f;
-            }
-        }
-        return null;
-    }
-
-    /** For Diagnostics: what an opened folder is made of (class, size in dp, background, tracked). */
+    /** For Diagnostics: what an opened folder is made of (class, place and size in dp, alpha, scale). */
     private static void describe(View v, int depth, StringBuilder b) {
-        if (depth > 4 || b.length() > 380) return;
+        if (depth > 6 || b.length() > 1500) return;
         float dp = v.getResources().getDisplayMetrics().density;
         b.append(depth).append(':').append(v.getClass().getSimpleName()).append(' ')
+                .append(Math.round(v.getLeft() / dp)).append(',').append(Math.round(v.getTop() / dp)).append(' ')
                 .append(Math.round(v.getWidth() / dp)).append('x').append(Math.round(v.getHeight() / dp));
+        if (v.getVisibility() != View.VISIBLE) b.append(" hidden");
+        if (v.getAlpha() != 1f) b.append(" a").append(Math.round(v.getAlpha() * 100));
+        if (v.getScaleX() != 1f) b.append(" s").append(Math.round(v.getScaleX() * 100));
+        if (v.getTranslationX() != 0f || v.getTranslationY() != 0f) {
+            b.append(" t").append(Math.round(v.getTranslationX() / dp)).append(',').append(Math.round(v.getTranslationY() / dp));
+        }
         if (v.getBackground() != null) b.append(" bg=").append(v.getBackground().getClass().getSimpleName());
-        if (v.getClipToOutline()) b.append(" clip");
-        if (Highlight.tracked(v)) b.append(" T");
         b.append("; ");
         if (v instanceof ViewGroup) {
             ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount() && i < 6; i++) describe(g.getChildAt(i), depth + 1, b);
+            // The first few children say what a container holds; a grid's other icons are the same.
+            int shown = Math.min(g.getChildCount(), 4);
+            for (int i = 0; i < shown; i++) describe(g.getChildAt(i), depth + 1, b);
+            if (g.getChildCount() > shown) b.append("(+").append(g.getChildCount() - shown).append(" more) ");
         }
     }
 

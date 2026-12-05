@@ -173,6 +173,8 @@ final class GlassLayer {
     private int uGen = -1, uStyle;
     private float uL, uT, uR, uB, uRt, uRb, uK, uDp;
     private boolean uNight;
+    /** How solid the glass is drawn, 0..1 (a folder's glass fades with HyperOS's own plate). */
+    float alpha = 1f;
     /** 0 = normal glass, 1 = plain (inside a group card: no lens, no lit edge), 2 = divided card. */
     int style;
 
@@ -309,6 +311,7 @@ final class GlassLayer {
                             : Math.min(1f, 0.35f + 0.65f * k));
                 }
             }
+            paint.setAlpha(Math.round(255 * Math.max(0f, Math.min(1f, alpha))));
             c.drawRect(l, t, r, b, paint);
             return true;
         } catch (Throwable e) {
