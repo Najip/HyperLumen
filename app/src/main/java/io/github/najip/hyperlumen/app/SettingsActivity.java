@@ -525,18 +525,18 @@ public final class SettingsActivity extends Activity {
         c = card("Control center");
         c.addView(when(toggle("Tiles, cards and sliders", "Every glass piece gets the lit edge, not just some.", Prefs.CC_ON, true), this::on));
         c.addView(when(slider("Strength", "Also used for the island and the preview.", Prefs.CC_STRENGTH, Prefs.CC_STRENGTH_DEF, 0, 100, ""),
-                () -> on() && (b(Prefs.CC_ON, true) || b(Prefs.ISLAND_ON, false))));
+                () -> on() && (b(Prefs.CC_ON, true) || b(Prefs.ISLAND_ON, true))));
 
         c = card("Island");
-        c.addView(when(toggle("Lit edge on the island", "A thin light edge around the island and the cards it opens into. Nothing covers its content.",
-                Prefs.ISLAND_ON, false), this::on));
+        c.addView(when(toggle("Lit edge on the island", "A thin light edge and a soft sheen around the island and the cards it opens into. Nothing covers its content.",
+                Prefs.ISLAND_ON, true), this::on));
 
         c = card("Launcher");
-        c.addView(when(toggle("Folder icons", null, Prefs.FOLDER_ON, true), this::on));
-        c.addView(when(toggle("Dock background", "Only when the dock background is turned on in the launcher's own settings. Experimental.",
-                Prefs.DOCK_ON, false), this::on));
+        c.addView(when(toggle("Folders", "Glass on folder icons and on a folder's panel when it is opened.", Prefs.FOLDER_ON, true), this::on));
+        c.addView(when(toggle("Glass dock", "A floating glass bar behind the dock's icons, like iOS. HyperOS draws none of its own.",
+                Prefs.DOCK_ON, true), this::on));
         c.addView(when(slider("Strength", null, Prefs.HOME_STRENGTH, Prefs.HOME_STRENGTH_DEF, 0, 100, ""),
-                () -> on() && (b(Prefs.FOLDER_ON, true) || b(Prefs.DOCK_ON, false))));
+                () -> on() && (b(Prefs.FOLDER_ON, true) || b(Prefs.DOCK_ON, true))));
 
         c = card("App open and close");
         c.addView(when(toggle("Tune the motion", "Retunes HyperOS's own animation, so it costs nothing extra to draw.", Prefs.MOTION_ON, true), this::on));

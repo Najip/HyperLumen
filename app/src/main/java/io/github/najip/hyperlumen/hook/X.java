@@ -112,6 +112,20 @@ final class X {
         return n;
     }
 
+    /**
+     * Like hookAll, but also looks in the superclasses (app classes only, never the framework):
+     * for methods a ROM may have moved into a base class.
+     */
+    static int hookAllUp(Class<?> c, String name, Hook h) {
+        for (; c != null; c = c.getSuperclass()) {
+            String n = c.getName();
+            if (n.startsWith("android.") || n.startsWith("androidx.") || n.startsWith("java.")) break;
+            int found = hookAll(c, name, h);
+            if (found > 0) return found;
+        }
+        return 0;
+    }
+
     static int hookCtors(Class<?> c, Hook h) {
         int n = 0;
         for (Constructor<?> k : c.getDeclaredConstructors()) if (hook(k, h)) n++;

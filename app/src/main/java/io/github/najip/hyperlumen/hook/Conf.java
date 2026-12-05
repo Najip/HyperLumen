@@ -24,10 +24,10 @@ final class Conf {
     static volatile float strokeWidth = 1f;          // multiplier of 1 dp
     static volatile float angle = Prefs.STROKE_ANGLE_DEF;
 
-    static volatile boolean notif = true, cc = true, folder = true, dock = false, motion = true;
+    static volatile boolean notif = true, cc = true, folder = true, dock = true, motion = true;
     static volatile float notifK = .7f, ccK = .8f, homeK = .7f;
     static volatile float speed = 1.1f, bounce = .15f;
-    static volatile boolean glass = true, tilt = false, island = false, glassTest = false, glassLive = false, liveMatch = false, notifSeparator = true;
+    static volatile boolean glass = true, tilt = false, island = true, glassTest = false, glassLive = false, liveMatch = false, notifSeparator = true;
     static volatile float clarity = .85f, lens = .5f, resolution = .3f, parallax = .4f, depth3d = .5f, gyroSens = .5f, parallaxSmooth = .3f;
     static volatile boolean gyroGravity = false, parallaxOn = true, parallaxFlip = false;
     static volatile int liveFps = 5;
@@ -80,7 +80,7 @@ final class Conf {
             cc = p.getBoolean(Prefs.CC_ON, true);
             ccK = clamp(p.getInt(Prefs.CC_STRENGTH, Prefs.CC_STRENGTH_DEF), 0, 100) / 100f;
             folder = p.getBoolean(Prefs.FOLDER_ON, true);
-            dock = p.getBoolean(Prefs.DOCK_ON, false);
+            dock = p.getBoolean(Prefs.DOCK_ON, true);
             homeK = clamp(p.getInt(Prefs.HOME_STRENGTH, Prefs.HOME_STRENGTH_DEF), 0, 100) / 100f;
             motion = p.getBoolean(Prefs.MOTION_ON, true);
             speed = clamp(p.getInt(Prefs.MOTION_SPEED, Prefs.MOTION_SPEED_DEF), 60, 180) / 100f;
@@ -89,7 +89,7 @@ final class Conf {
             clarity = clamp(p.getInt(Prefs.GLASS_CLARITY, Prefs.GLASS_CLARITY_DEF), 0, 100) / 100f;
             lens = clamp(p.getInt(Prefs.GLASS_LENS, Prefs.GLASS_LENS_DEF), 0, 100) / 100f;
             tilt = p.getBoolean(Prefs.GLASS_TILT, false);
-            island = p.getBoolean(Prefs.ISLAND_ON, false);
+            island = p.getBoolean(Prefs.ISLAND_ON, true);
             notifSeparator = p.getBoolean(Prefs.NOTIF_SEPARATOR, true);
             notifGroup = clamp(p.getInt(Prefs.NOTIF_GROUP, Prefs.NOTIF_GROUP_DEF), 0, 1);
             glassTest = p.getBoolean(Prefs.GLASS_TEST, false);
