@@ -74,6 +74,7 @@ final class NotifHook {
             }
         });
         Report.put("notif", n > 0 ? "hooked " + bg.getName() : "onDraw not found");
+        if (n > 0) collapseByDefault(cl);
         Report.put("notif.fields", (fActualHeight != null) + "," + (fBackgroundTop != null) + "," + (fRadii != null));
         hookShadeOpening(cl);
         Conf.onChange(() -> {
@@ -167,6 +168,7 @@ final class NotifHook {
                         + ROLES[2] + ", in open group " + ROLES[3] + ", open group card " + ROLES[4]
                         + ", closed group card " + ROLES[5]);
             }
+            if (role != GROUP_CLOSED) STACK_AT.remove(v);      // next collapse eases in again
             // A closed group is one card: the lines inside it get nothing of their own. An opened
             // group's own card disappears: its notifications are the cards now.
             if (role == CHILD_CLOSED || role == GROUP_OPEN) return;
@@ -239,6 +241,46 @@ final class NotifHook {
     private static boolean apiReported;
     private static final int[] ROLES = new int[6];
     private static int roleDraws;
+    /** When each closed group's stack started showing, for the ease-in (uptime ms). */
+    private static final Map<View, Long> STACK_AT = new WeakHashMap<>();
+
+    /**
+     * iOS style: a group starts collapsed (the stack) until it is tapped open. SystemUI expands
+     * some groups by itself (setSystemExpanded, e.g. the one at the top of the shade); with
+     * separate cards on, that call is turned off for group tops, so only the user opens them.
+     */
+    private static void collapseByDefault(ClassLoader cl) {
+        Class<?> row = X.cls("com.android.systemui.statusbar.notification.row.ExpandableNotificationRow", cl);
+        if (row == null) {
+            Report.put("notif.collapse", "row class not found");
+            return;
+        }
+        int n = X.hookAllUp(row, "setSystemExpanded", new X.Hook() {
+            @Override
+            public void before(X.Call c) {
+                if (!cards() || c.args.length == 0 || !(c.args[0] instanceof Boolean) || !(Boolean) c.args[0]) return;
+                try {
+                    if (isSummary(c.self)) c.args[0] = false;
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+        Report.put("notif.collapse", n > 0 ? "on" : "setSystemExpanded not found");
+    }
+
+    /** Is this row a group's top (summary with children)? The same two ways as role(). */
+    private static boolean isSummary(Object row) throws Exception {
+        Class<?> k = row.getClass();
+        Object[] api = ROW_API.get(k);
+        if (api == null) {
+            api = new Object[]{X.method(k, "isChildInGroup"), X.method(k, "isSummaryWithChildren"),
+                    X.method(k, "isGroupExpanded"), X.field(k, "mIsSummaryWithChildren"), X.field(k, "mChildrenContainer")};
+            ROW_API.put(k, api);
+        }
+        if (api[1] != null) return Boolean.TRUE.equals(((java.lang.reflect.Method) api[1]).invoke(row));
+        if (api[3] != null) return ((Field) api[3]).getBoolean(row);
+        return false;
+    }
 
     /**
      * A closed group as a stack, like iOS: the group's card with the bottom edges of two more
@@ -250,19 +292,31 @@ final class NotifHook {
                                  float rt, float rb, float k) {
         // The first try used 3 dp steps and faint, rimless glass: it drew, but was invisible
         // over the dark shade. These edges are real cards - lit edge, shadow - like iOS's.
-        float step = 5f * dp;
-        float cardBottom = bottom - 2f * step;
-        if (cardBottom - top < 48 * dp || w < 120 * dp) return false;
-        GlassLayer[] under = GlassLayer.extras(v);
-        // Back to front. Only the bottom of each shows; it starts high enough to have its corners.
-        float from = Math.max(top, cardBottom - 2f * rb - step);
-        for (int i = 1; i >= 0; i--) {
-            float inset = (i + 1) * 10f * dp;
-            under[i].style = 0;                 // a card of its own: lit edge and shadow included
-            under[i].text = true;
-            under[i].alpha = i == 1 ? 0.55f : 0.8f;
-            under[i].draw(v, c, inset, from, w - inset, cardBottom + (i + 1) * step, rb, rb, k * 0.8f);
+        if (bottom - top < 58 * dp || w < 120 * dp) return false;
+        // The edges ease out over 200 ms when the group collapses, instead of snapping in.
+        long now = android.os.SystemClock.uptimeMillis();
+        Long at = STACK_AT.get(v);
+        if (at == null) {
+            at = now;
+            STACK_AT.put(v, at);
         }
+        float p = Math.min(1f, (now - at) / 200f);
+        float eased = 1f - (1f - p) * (1f - p);
+        float step = 5f * dp * eased;
+        float cardBottom = bottom - 2f * step;
+        if (step > 0.5f) {
+            GlassLayer[] under = GlassLayer.extras(v);
+            // Back to front. Only the bottom of each shows; it starts high enough to have its corners.
+            float from = Math.max(top, cardBottom - 2f * rb - step);
+            for (int i = 1; i >= 0; i--) {
+                float inset = (i + 1) * 10f * dp;
+                under[i].style = 0;             // a card of its own: lit edge and shadow included
+                under[i].text = true;
+                under[i].alpha = (i == 1 ? 0.55f : 0.8f) * eased;
+                under[i].draw(v, c, inset, from, w - inset, cardBottom + (i + 1) * step, rb, rb, k * 0.8f);
+            }
+        }
+        if (p < 1f) v.postInvalidateOnAnimation();
         g.style = 0;
         return g.draw(v, c, 0, top, w, cardBottom, rt, rb, k);
     }
