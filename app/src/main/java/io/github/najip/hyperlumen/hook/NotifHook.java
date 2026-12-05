@@ -248,18 +248,20 @@ final class NotifHook {
      */
     private static boolean stack(View v, Canvas c, GlassLayer g, float dp, float top, float bottom, float w,
                                  float rt, float rb, float k) {
-        float step = 3f * dp;
+        // The first try used 3 dp steps and faint, rimless glass: it drew, but was invisible
+        // over the dark shade. These edges are real cards - lit edge, shadow - like iOS's.
+        float step = 5f * dp;
         float cardBottom = bottom - 2f * step;
-        if (cardBottom - top < 40 * dp || w < 120 * dp) return false;
+        if (cardBottom - top < 48 * dp || w < 120 * dp) return false;
         GlassLayer[] under = GlassLayer.extras(v);
         // Back to front. Only the bottom of each shows; it starts high enough to have its corners.
         float from = Math.max(top, cardBottom - 2f * rb - step);
         for (int i = 1; i >= 0; i--) {
-            float inset = (i + 1) * 11f * dp;
-            under[i].style = 1;                 // plain: no lens or lit edge of its own
+            float inset = (i + 1) * 10f * dp;
+            under[i].style = 0;                 // a card of its own: lit edge and shadow included
             under[i].text = true;
-            under[i].alpha = i == 1 ? 0.45f : 0.7f;
-            under[i].draw(v, c, inset, from, w - inset, cardBottom + (i + 1) * step, rb, rb, k);
+            under[i].alpha = i == 1 ? 0.55f : 0.8f;
+            under[i].draw(v, c, inset, from, w - inset, cardBottom + (i + 1) * step, rb, rb, k * 0.8f);
         }
         g.style = 0;
         return g.draw(v, c, 0, top, w, cardBottom, rt, rb, k);
