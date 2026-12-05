@@ -457,6 +457,17 @@ public final class SettingsActivity extends Activity {
         c = card("Quality");
         c.addView(when(tierPicker(), this::on));
 
+        c = card("One-tap look");
+        c.addView(note("Sets every look setting to match iOS 27's default Liquid Glass: clear buttons, frosted cards, lens edges and the frosted panel background. Gyro, live glass and updates are left as they are, and you can still adjust any slider afterwards."));
+        LinearLayout pr = buttonRow();
+        pr.addView(button("Apply the iOS look", true, v -> new AlertDialog.Builder(this)
+                .setTitle("Apply the iOS look?")
+                .setMessage("Quality, edge, glass and places settings are replaced by the preset. Your gyro, live glass and update settings are kept.")
+                .setPositiveButton("Apply", (d, w) -> applyIosPreset())
+                .setNegativeButton("Cancel", null)
+                .show()), weight());
+        c.addView(pr);
+
         c = card("Lit edge");
         c.addView(when(slider("Edge width", null, Prefs.STROKE_WIDTH, Prefs.STROKE_WIDTH_DEF, 40, 250, "%"), this::on));
         View angle = slider("Light direction", "Where the light comes from. 135° is the top-left corner. You can also drag on the preview.",
@@ -605,6 +616,37 @@ public final class SettingsActivity extends Activity {
         foot.setGravity(Gravity.CENTER_HORIZONTAL);
         foot.setPadding(0, px(22), 0, 0);
         page.addView(foot);
+    }
+
+    /**
+     * The iOS 27 default look, as one tap. Only look settings: what the gyro, live glass and the
+     * updater are set to stays untouched, because those are cost/behaviour choices, not looks.
+     */
+    private void applyIosPreset() {
+        pending.clear();
+        prefs.edit()
+                .putBoolean(Prefs.MASTER, true)
+                .putInt(Prefs.TIER, 2)                       // Premium: this phone can afford it
+                .putInt(Prefs.STROKE_WIDTH, 100)
+                .putInt(Prefs.STROKE_ANGLE, 90)              // light from the top, like iOS
+                .putBoolean(Prefs.GLASS_ON, true)
+                .putInt(Prefs.GLASS_CLARITY, 75)             // clear buttons
+                .putInt(Prefs.GLASS_FROST, 80)               // strongly frosted cards
+                .putInt(Prefs.GLASS_LENS, 55)
+                .putInt(Prefs.GLASS_3D, 45)
+                .putBoolean(Prefs.PANEL_FROST, true)
+                .putBoolean(Prefs.NOTIF_ON, true)
+                .putInt(Prefs.NOTIF_GROUP, 0)                // stacks and separate cards
+                .putInt(Prefs.NOTIF_STRENGTH, 70)
+                .putBoolean(Prefs.CC_ON, true)
+                .putInt(Prefs.CC_STRENGTH, 75)
+                .putBoolean(Prefs.ISLAND_ON, true)
+                .putBoolean(Prefs.FOLDER_ON, true)
+                .putBoolean(Prefs.DOCK_ON, true)
+                .putInt(Prefs.HOME_STRENGTH, 75)
+                .apply();
+        rebuild();
+        toast("iOS look applied");
     }
 
     // ------------------------------------------------------------------------------- controls
