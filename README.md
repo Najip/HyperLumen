@@ -9,19 +9,22 @@ Made for a Xiaomi 14T Pro, but it checks what the ROM supports at runtime and re
 
 | Where | What |
 | --- | --- |
-| Notifications, heads-up, lock screen | Lit highlight rim on every card (keeps grouped cards' corners) |
-| Control center | HyperOS highlight edge on every glass tile, not just some |
+| Notifications, heads-up, lock screen | Liquid glass cards with a lit rim (keeps grouped cards' corners) |
+| Control center | Liquid glass and HyperOS's highlight edge on every tile, card and slider |
+| Island | Optional lit edge |
 | Launcher | Highlight on folder icons, optional dock background |
 | Launcher motion | Faster / bouncier app open and close (retunes HyperOS's own springs) |
 
 ### Quality tiers
 
 - **Efficient**: HyperOS's own native stroke (drawn by the system, free). Where the ROM has none,
-  a plain gradient line.
-- **Balanced** (default): adds a GPU-shaded rim light and a soft sheen (AGSL).
-- **Premium**: stronger sheen and a glow that follows your finger on tiles and folders.
+  a plain gradient line. No liquid glass.
+- **Balanced** (default): liquid glass, a GPU-shaded rim light and a soft sheen (AGSL).
+- **Premium**: stronger colour split and a glow that follows your finger on tiles and folders.
 
-No tier captures the screen behind the glass, so none of them cost what full liquid glass does.
+Liquid glass takes one small, blurred picture of what's behind as a panel opens and reuses it
+until the panel closes. Nothing runs while it's closed. "Live glass" (off by default) keeps
+retaking it while a panel is open.
 
 ## Install
 
@@ -36,15 +39,18 @@ Needs LSPosed with the modern Xposed API (API 101 or newer).
 ## How it stays fast
 
 - HyperOS's own highlight edge is used first (drawn by the system compositor).
-- Our AGSL rim only shades a thin ring along the edge, and never captures the screen.
+- The glass picture is taken at a fraction of the screen size and blurred on the GPU; it never
+  goes through the CPU. An open panel that isn't moving isn't redrawn.
+- The gyro runs only while glass is on screen.
 - Hooks use LSPosed's modern API; small HyperOS helpers that ART inlines are deoptimized
   so hooks aren't skipped.
-- If Xiaomi moves a class in a ROM update, DexKit finds it by its contents. The result is
-  cached, so the search only runs once per update.
+- If Xiaomi moves a class in a ROM update, DexKit finds it by its contents. The result (found
+  or not) is cached, so the search only runs once per update.
 
 ## If something doesn't work
 
-Open HyperLumen, then **Diagnostics → Copy**, and include the LSPosed log (filter `HyperLumen`).
+Open HyperLumen, then **System → Diagnostics → Save to Download**, and include the LSPosed log
+(filter `HyperLumen`). **Detailed diagnostics** on the same page collects more while it is on.
 Each feature turns itself off if its hook isn't found, so System UI keeps working as stock.
 
 ## Build
