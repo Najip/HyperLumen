@@ -429,7 +429,7 @@ final class Highlight {
             float sx = v.getScrollX(), sy = v.getScrollY();
             GlassLayer g = GlassLayer.of(v);
             boolean isPlate = kind == FOLDER && v instanceof ImageView;
-            g.alpha = isPlate ? plateOpacity((ImageView) v) : 1f;
+            g.alpha = isPlate ? plateOpacity((ImageView) v) : kind == PANEL ? panelAlpha : 1f;
             // Control center: a card with words on it gets the frosted, adaptive glass; a round
             // button or a slider stays clear. The dock and folders are always clear.
             g.text = kind == CC && hasText(v);
@@ -550,6 +550,8 @@ final class Highlight {
         private final RectF iconRect = new RectF();
         private float dl, dt, dr, db;
         private int iconCount;
+        /** PANEL: how visible the icons it wraps are right now (they fade in as a folder opens). */
+        private float panelAlpha = 1f;
 
         /**
          * box = the shape around host's icons. pictures: measure the icon pictures only (dock);
@@ -557,6 +559,7 @@ final class Highlight {
          */
         private boolean wrapIcons(android.view.ViewGroup host, float dp, boolean pictures) {
             iconCount = 0;
+            panelAlpha = 0f;
             collectIcons(host, 0f, 0f, 0, pictures);
             if (iconCount == 0) return false;
             float padX = (pictures ? 14 : 16) * dp, padY = (pictures ? 13 : 16) * dp;
@@ -580,6 +583,18 @@ final class Highlight {
                 float l = ox + ch.getLeft(), t = oy + ch.getTop();
                 if (isIcon(ch)) {
                     float il = l, it = t, ir = l + ch.getWidth(), ib = t + ch.getHeight();
+                    if (!pictures) {
+                        // An opened folder's icons fly and fade while it opens and closes: take
+                        // each icon where its animation has it this frame, not where it will
+                        // land, so the panel moves and fades with them. (The dock keeps layout
+                        // positions on purpose: a pressed icon must not make the bar twitch.)
+                        float sw = ch.getWidth() * ch.getScaleX(), sh = ch.getHeight() * ch.getScaleY();
+                        il = ox + ch.getX() + (ch.getWidth() - sw) / 2f;
+                        it = oy + ch.getY() + (ch.getHeight() - sh) / 2f;
+                        ir = il + sw;
+                        ib = it + sh;
+                        panelAlpha = Math.max(panelAlpha, ch.getAlpha());
+                    }
                     if (pictures) {
                         // The picture itself where the icon says where it is; else the square at
                         // the top of the icon's view (the label, if any, is below it).
