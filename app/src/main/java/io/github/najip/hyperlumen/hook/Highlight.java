@@ -31,7 +31,8 @@ import java.util.WeakHashMap;
  * Views are kept in a WeakHashMap, so nothing here keeps a view alive.
  */
 final class Highlight {
-    static final int CC = 0, FOLDER = 1, DOCK = 2, ISLAND = 3;
+    /** PANEL = an opened folder's panel (HyperOS draws none: ours wraps the folder's icons). */
+    static final int CC = 0, FOLDER = 1, DOCK = 2, ISLAND = 3, PANEL = 4;
 
     private static final Map<View, Spec> TRACKED = new WeakHashMap<>();
     private static boolean listening;
@@ -79,7 +80,8 @@ final class Highlight {
         if (!Conf.master) return false;
         switch (kind) {
             case CC: return Conf.cc;
-            case FOLDER: return Conf.folder;
+            case FOLDER:
+            case PANEL: return Conf.folder;
             case DOCK: return Conf.dock;
             case ISLAND: return Conf.island;
             default: return false;
@@ -242,7 +244,7 @@ final class Highlight {
                 // native one is only used where there is no glass (glass off, or the island).
                 // The dock bar is a shape of our own inside the dock's view, so HyperOS's edge (which
                 // follows the view's own bounds) can't draw it.
-                boolean nat = on && kind != DOCK && Native.strokeWorks() && (!Conf.glassOn() || kind == ISLAND);
+                boolean nat = on && kind != DOCK && kind != PANEL && Native.strokeWorks() && (!Conf.glassOn() || kind == ISLAND);
                 if (nat) {
                     nativeOn = Native.setStroke(v, Native.strokeParams(dp, strength(kind), Conf.strokeWidth, Tilt.angle(Conf.angle)));
                     nat = nativeOn;
@@ -434,8 +436,8 @@ final class Highlight {
         //
         // A folder icon's image is HyperOS's own plate (the frosted square behind the little
         // icons, which are separate views). It is drawn over our glass and hid most of it. While
-        // the glass draws, the plate is made fainter by the clarity setting; without glass (or
-        // switched off) it is put back exactly. Set once per change, never per frame.
+        // the glass draws, the plate is hidden; without glass (or switched off) it is put back
+        // exactly. Set once per change, never per frame.
         private java.lang.ref.WeakReference<Drawable> plateRef;
         private int plateAlpha = -1;
         private float plateClarity = -1f;
@@ -458,7 +460,23 @@ final class Highlight {
                 plateRef = new java.lang.ref.WeakReference<>(d);
             }
             plateClarity = Conf.clarity;
-            setAlphaQuietly(d, Conf.glassTest ? 0 : Math.round(plateAlpha * (1f - 0.8f * Conf.clarity)));
+            // Gone while the glass draws, not just fainter: what was left of it showed at the
+            // corners of big folders, whose plate isn't rounded quite like our glass.
+            setAlphaQuietly(d, 0);
+        }
+
+        private static boolean bigReported;
+
+        /** Diagnostics, once: what a big folder's plate is, to match its shape exactly. */
+        private void plateInfo(ImageView iv, Drawable d, float dp) {
+            if (bigReported || iv.getWidth() < 100 * dp) return;
+            bigReported = true;
+            Report.put("home.big_folder", iv.getClass().getSimpleName() + " " + Math.round(iv.getWidth() / dp) + "x"
+                    + Math.round(iv.getHeight() / dp) + "dp " + iv.getScaleType() + ", picture " + d.getClass().getSimpleName()
+                    + " " + d.getIntrinsicWidth() + "x" + d.getIntrinsicHeight() + " bounds " + d.getBounds().toShortString()
+                    + ", glass " + Math.round(box.left) + "," + Math.round(box.top) + "-" + Math.round(box.right) + ","
+                    + Math.round(box.bottom) + ", bg " + (iv.getBackground() != null ? iv.getBackground().getClass().getSimpleName() : "none")
+                    + ", scale " + iv.getScaleX() + ", parent " + (iv.getParent() != null ? iv.getParent().getClass().getSimpleName() : "?"));
         }
 
         void restorePlate() {
@@ -473,60 +491,95 @@ final class Highlight {
             plateClarity = -1f;
         }
 
-        // ---------------------------------------------------------------- dock bar
+        // ---------------------------------------------------------------- dock bar, folder panel
         //
-        // HyperOS 3 draws nothing behind the dock. Ours is a floating bar like iOS's: it wraps
-        // the dock's icons with a little room around them, whatever size and padding the dock's
-        // own view has. Icons are found by class (the launcher's icon classes) and measured by
-        // where the layout put them, so a pressed or dragged icon doesn't make the bar twitch.
+        // HyperOS 3 draws nothing behind the dock, and nothing behind an opened folder's icons.
+        // Ours are floating glass shapes like iOS's: they wrap the icons with a little room
+        // around them, whatever size and padding the host view has. Icons are found by class
+        // (the launcher's icon classes) and measured by where the layout put them, so a pressed
+        // or dragged icon doesn't make the shape twitch.
         private static final Map<Class<?>, Boolean> ICON_CLASS = new java.util.HashMap<>();
         private static final Map<Class<?>, java.lang.reflect.Method> ICON_IMAGE = new java.util.HashMap<>();
+        private final RectF iconRect = new RectF();
         private float dl, dt, dr, db;
-        private int dockIcons;
+        private int iconCount;
 
-        private boolean dockBox(android.view.ViewGroup dock, float dp) {
-            dockIcons = 0;
-            collectIcons(dock, 0f, 0f, 0);
-            if (dockIcons == 0) return false;
-            float padX = 14 * dp, padY = 12 * dp;
-            box.set(dl - padX, dt - padY, dr + padX, db + padY);
+        /**
+         * box = the shape around host's icons. pictures: measure the icon pictures only (dock);
+         * otherwise the whole icon with its label (an opened folder).
+         */
+        private boolean wrapIcons(android.view.ViewGroup host, float dp, boolean pictures) {
+            iconCount = 0;
+            collectIcons(host, 0f, 0f, 0, pictures);
+            if (iconCount == 0) return false;
+            float padX = (pictures ? 14 : 16) * dp, padY = (pictures ? 13 : 16) * dp;
+            // Never wider than the host less a margin: a floating shape, not an edge-to-edge band
+            // (the dock's icons sit close to the screen's edges).
+            float edge = (pictures ? 7 : 10) * dp;
+            float l = Math.max(dl - padX, edge), r = Math.min(dr + padX, host.getWidth() - edge);
+            float t = dt - padY, b = db + padY;
+            if (!pictures) {
+                t = Math.max(t, edge);
+                b = Math.min(b, host.getHeight() - edge);
+            }
+            box.set(l, t, r, b);
             return box.width() > 0f && box.height() > 0f;
         }
 
-        private void collectIcons(android.view.ViewGroup g, float ox, float oy, int depth) {
+        private void collectIcons(android.view.ViewGroup g, float ox, float oy, int depth, boolean pictures) {
             for (int i = 0; i < g.getChildCount(); i++) {
                 View ch = g.getChildAt(i);
                 if (ch.getVisibility() != View.VISIBLE || ch.getWidth() <= 0) continue;
                 float l = ox + ch.getLeft(), t = oy + ch.getTop();
                 if (isIcon(ch)) {
-                    // The picture itself where the icon says where it is; else the square at the
-                    // top of the icon's view (the label, if any, is below it).
-                    float il = l, it = t, ir = l + ch.getWidth(), ib = t + Math.min(ch.getHeight(), ch.getWidth());
-                    View img = iconImage(ch);
-                    if (img != null && img != ch && img.getWidth() > 0) {
-                        float x = 0f, y = 0f;
-                        Object o = img;
-                        int up = 0;
-                        for (; o instanceof View && o != ch && up < 6; o = ((View) o).getParent(), up++) {
-                            x += ((View) o).getLeft();
-                            y += ((View) o).getTop();
-                        }
-                        if (o == ch) {
-                            il = l + x;
-                            it = t + y;
-                            ir = il + img.getWidth();
-                            ib = it + img.getHeight();
+                    float il = l, it = t, ir = l + ch.getWidth(), ib = t + ch.getHeight();
+                    if (pictures) {
+                        // The picture itself where the icon says where it is; else the square at
+                        // the top of the icon's view (the label, if any, is below it).
+                        ib = t + Math.min(ch.getHeight(), ch.getWidth());
+                        View img = iconImage(ch);
+                        if (img != null && img != ch && img.getWidth() > 0) {
+                            float x = 0f, y = 0f;
+                            Object o = img;
+                            int up = 0;
+                            for (; o instanceof View && o != ch && up < 6; o = ((View) o).getParent(), up++) {
+                                x += ((View) o).getLeft();
+                                y += ((View) o).getTop();
+                            }
+                            if (o == ch) {
+                                pictureRect(img);
+                                il = l + x + iconRect.left;
+                                it = t + y + iconRect.top;
+                                ir = l + x + iconRect.right;
+                                ib = t + y + iconRect.bottom;
+                            }
                         }
                     }
-                    if (dockIcons == 0) {
+                    if (iconCount == 0) {
                         dl = il; dt = it; dr = ir; db = ib;
                     } else {
                         dl = Math.min(dl, il); dt = Math.min(dt, it); dr = Math.max(dr, ir); db = Math.max(db, ib);
                     }
-                    dockIcons++;
-                } else if (ch instanceof android.view.ViewGroup && depth < 3) {
-                    collectIcons((android.view.ViewGroup) ch, l - ch.getScrollX(), t - ch.getScrollY(), depth + 1);
+                    iconCount++;
+                } else if (ch instanceof android.view.ViewGroup && depth < (pictures ? 3 : 5)) {
+                    collectIcons((android.view.ViewGroup) ch, l - ch.getScrollX(), t - ch.getScrollY(), depth + 1, pictures);
                 }
+            }
+        }
+
+        /** iconRect = where img really draws its picture, in img's own coordinates. */
+        private void pictureRect(View img) {
+            iconRect.set(0, 0, img.getWidth(), img.getHeight());
+            if (!(img instanceof ImageView)) return;
+            Drawable d = ((ImageView) img).getDrawable();
+            if (d == null || d.getBounds().isEmpty()) return;
+            iconRect.set(d.getBounds());
+            m.set(((ImageView) img).getImageMatrix());
+            m.mapRect(iconRect);
+            iconRect.offset(img.getPaddingLeft(), img.getPaddingTop());
+            // Something odd (a picture far bigger than its view): fall back to the view.
+            if (iconRect.width() > img.getWidth() * 1.5f || iconRect.height() > img.getHeight() * 1.5f) {
+                iconRect.set(0, 0, img.getWidth(), img.getHeight());
             }
         }
 
@@ -593,16 +646,30 @@ final class Highlight {
             // itself (their images are small glyphs, not the piece's shape).
             if (v instanceof ImageView && (kind == FOLDER || kind == DOCK)) {
                 Drawable d = ((ImageView) v).getDrawable();
-                if (d != null && d.getIntrinsicWidth() > 0) {
-                    box.set(0, 0, d.getIntrinsicWidth(), d.getIntrinsicHeight());
+                if (d != null && !d.getBounds().isEmpty()) {
+                    // Where ImageView put the picture: its bounds through the image matrix. (The
+                    // picture's own size was used before; that is wrong for a stretched picture,
+                    // whose bounds are the view's and whose matrix is empty.)
+                    box.set(d.getBounds());
                     m.set(((ImageView) v).getImageMatrix());
                     m.mapRect(box);
                     box.offset(v.getPaddingLeft(), v.getPaddingTop());
-                    return Math.min(box.width(), box.height()) * 0.25f;
+                    plateInfo((ImageView) v, d, dp);
+                    // A quarter of the side suits a normal icon; a big folder's plate keeps about
+                    // the same corner as a small one instead of growing with it.
+                    return Math.min(Math.min(box.width(), box.height()) * 0.25f, 22f * dp);
                 }
             }
-            if (kind == DOCK && v instanceof android.view.ViewGroup && dockBox((android.view.ViewGroup) v, dp)) {
+            if (kind == DOCK && v instanceof android.view.ViewGroup && wrapIcons((android.view.ViewGroup) v, dp, true)) {
                 return Math.min(box.height() * 0.42f, 34f * dp);
+            }
+            if (kind == PANEL) {
+                // No icons found (yet): nothing to wrap, so no panel.
+                if (!(v instanceof android.view.ViewGroup) || !wrapIcons((android.view.ViewGroup) v, dp, false)) {
+                    box.setEmpty();
+                    return 0f;
+                }
+                return Math.min(Math.min(box.width(), box.height()) * 0.2f, 36f * dp);
             }
             float r = -1f;
             try {

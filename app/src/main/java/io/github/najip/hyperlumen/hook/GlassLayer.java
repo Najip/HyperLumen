@@ -277,11 +277,21 @@ final class GlassLayer {
                 shader.setFloatUniform("radii", rTop, rBottom);
                 shader.setFloatUniform("lens", lensPx);
                 shader.setFloatUniform("sat", 1.25f + 0.2f * Conf.clarity);
-                // Dark mode: deeper glass so white text stays readable; light mode: bright glass.
-                shader.setFloatUniform("tone", night ? 0.74f : 0.97f);
-                shader.setFloatUniform("veil", night ? 0.10f : 0.16f);
-                if (night) shader.setFloatUniform("veilc", 0.08f, 0.08f, 0.10f);
-                else shader.setFloatUniform("veilc", 1f, 1f, 1f);
+                if (Backdrop.wallpaperMode) {
+                    // Launcher: nothing has to be read on this glass (icons carry their own
+                    // colours, labels sit outside it), so it stays bright and takes its colour
+                    // from the wallpaper in dark mode too. The dark recipe below turned the dock
+                    // into a grey slab over a light wallpaper.
+                    shader.setFloatUniform("tone", night ? 0.92f : 1.0f);
+                    shader.setFloatUniform("veil", night ? 0.08f : 0.14f);
+                    shader.setFloatUniform("veilc", 1f, 1f, 1f);
+                } else {
+                    // Dark mode: deeper glass so white text stays readable; light mode: bright glass.
+                    shader.setFloatUniform("tone", night ? 0.74f : 0.97f);
+                    shader.setFloatUniform("veil", night ? 0.10f : 0.16f);
+                    if (night) shader.setFloatUniform("veilc", 0.08f, 0.08f, 0.10f);
+                    else shader.setFloatUniform("veilc", 1f, 1f, 1f);
+                }
                 shader.setFloatUniform("edgew", Math.max(1f, Conf.strokeWidth * 1.2f * dp));
                 shader.setFloatUniform("clear", Conf.glassTest ? 1f : 0f);
                 shader.setFloatUniform("para", Conf.parallaxOn ? 40f * dp * Conf.parallax : 0f);

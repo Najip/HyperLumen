@@ -106,7 +106,16 @@ final class X {
     /** Hooks every method called name declared on c (any parameters). Returns how many. */
     static int hookAll(Class<?> c, String name, Hook h) {
         int n = 0;
-        for (Method m : c.getDeclaredMethods()) {
+        Method[] all;
+        try {
+            all = c.getDeclaredMethods();
+        } catch (Throwable t) {
+            // Listing every method resolves every class they mention; one that this ROM doesn't
+            // ship (the launcher's Launcher class has some) makes the whole list fail.
+            Report.error("methods of " + c.getSimpleName(), t);
+            return 0;
+        }
+        for (Method m : all) {
             if (m.getName().equals(name) && hook(m, h)) n++;
         }
         return n;

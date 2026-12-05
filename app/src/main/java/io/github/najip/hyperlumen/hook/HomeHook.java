@@ -7,12 +7,11 @@ import android.view.ViewGroup;
 import org.luckypray.dexkit.query.matchers.ClassMatcher;
 import org.luckypray.dexkit.query.matchers.MethodMatcher;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 /**
- * Launcher (com.miui.home): glass on folder icons, on an opened folder's panel, and a floating
- * glass bar behind the dock (HyperOS 3 draws none of its own).
+ * Launcher (com.miui.home): glass on folder icons, a glass panel behind an opened folder's icons
+ * and a floating glass bar behind the dock (HyperOS 3 draws neither of its own).
  *
  * What is behind all of these is the wallpaper, so the glass uses the wallpaper picture
  * (Backdrop.wallpaperMode): nothing is captured.
@@ -100,85 +99,85 @@ final class HomeHook {
     }
 
     /**
-     * The launcher activity itself: it holds the dock (field mHotSeats, set up in setupViews) and
-     * opens folders (openFolder; the opened folder lives in what getFolderCling returns).
+     * An opened folder. HyperOS 3 draws no panel behind its icons; ours is a glass panel that
+     * wraps them (Highlight.PANEL works out its shape from the icons each time it draws, so all
+     * that's needed here is to find the view the opened folder lives in).
+     *
+     * Two ways in, whichever this launcher has: the folder layer itself as it is built
+     * (FolderCling, under either of its two package names), and the launcher opening a folder
+     * (openFolder; the layer is what getFolderCling returns). Methods are looked up one by one by
+     * their exact signature: listing all of Launcher's methods fails on this ROM, because some
+     * mention classes it doesn't ship.
      */
     private static void launcher(ClassLoader cl) {
-        Class<?> launcher = X.cls(LAUNCHER, cl);
-        if (launcher == null) {
-            Report.put("home.launcher", "not found");
-            return;
-        }
-        final Field hotSeats = X.field(launcher, "mHotSeats");
-        int d = 0;
-        if (hotSeats != null) {
-            d = X.hookAllUp(launcher, "setupViews", new X.Hook() {
+        StringBuilder how = new StringBuilder();
+        for (String n : new String[]{"com.miui.home.folder.FolderCling", "com.miui.home.launcher.FolderCling"}) {
+            final Class<?> cling = X.cls(n, cl);
+            if (cling == null) continue;
+            Method built = X.method(cling, "onFinishInflate");
+            if (built != null && X.hook(built, new X.Hook() {
                 @Override
-                public void after(X.Call c) throws Throwable {
-                    Object dock = hotSeats.get(c.self);
-                    if (dock instanceof View) attachDock((View) dock);
+                public boolean skip(Object self) {
+                    return !cling.isInstance(self);     // the method may be View's own
                 }
-            });
+
+                @Override
+                public void after(X.Call c) {
+                    folderLayer((View) c.self);
+                }
+            })) how.append("layer ").append(cling.getSimpleName()).append("; ");
         }
-        final Method cling = X.method(launcher, "getFolderCling");
-        int f = 0;
-        if (cling != null) {
-            f = X.hookAllUp(launcher, "openFolder", new X.Hook() {
+        Class<?> launcher = X.cls(LAUNCHER, cl);
+        Class<?> info = X.cls("com.miui.home.launcher.FolderInfo", cl);
+        if (launcher != null && info != null) {
+            Method open = X.method(launcher, "openFolder", info, View.class);
+            final Method cling = X.method(launcher, "getFolderCling");
+            if (open != null && cling != null && X.hook(open, new X.Hook() {
                 @Override
                 public void after(X.Call c) throws Throwable {
                     Object root = cling.invoke(c.self);
-                    if (root instanceof View) folderOpened((View) root);
+                    if (root instanceof View) folderLayer((View) root);
                 }
-            });
+            })) how.append("openFolder; ");
         }
-        Report.put("home.launcher", "dock hook " + d + (hotSeats != null ? "" : " (no mHotSeats)")
-                + ", open-folder hook " + f + (cling != null ? "" : " (no getFolderCling)"));
+        Report.put("home.folder_panel", how.length() > 0 ? how.toString().trim() : "no way in found");
     }
 
     private static boolean treeReported;
 
-    /**
-     * A folder was opened. Its panel is found by shape, not by class name (those differ between
-     * launcher versions): the outermost views inside the folder layer that have a background or
-     * a rounded clip and are big, but don't fill the whole layer. Looked at twice, since the
-     * layer is laid out and animated in after openFolder returns.
-     */
-    private static void folderOpened(final View root) {
-        final Runnable scan = () -> {
+    /** root = the layer an opened folder is shown in. Its panel goes on the folder view inside it. */
+    private static void folderLayer(final View root) {
+        final Runnable attach = () -> {
             try {
-                if (!Highlight.enabled(Highlight.FOLDER)) return;
-                int[] found = {0};
-                walk(root, root, found);
-                if (!treeReported && root.getWidth() > 0) {
+                View host = folderView(root, 0);
+                Highlight.attach(host != null ? host : root, Highlight.PANEL);
+                if (!treeReported && root.getWidth() > 0 && root.isShown()) {
                     treeReported = true;
                     StringBuilder b = new StringBuilder();
                     describe(root, 0, b);
                     Report.put("home.folder_tree", b.toString());
-                    Report.put("home.folder_open", found[0] + " glass piece(s)");
                 }
             } catch (Throwable t) {
-                Report.error("folder scan", t);
+                Report.error("folder panel", t);
             }
         };
-        root.post(scan);
-        root.postDelayed(scan, 300);
+        root.post(attach);
+        root.postDelayed(attach, 400);       // again once it is laid out and showing (for the report)
     }
 
-    private static void walk(View root, View v, int[] found) {
-        if (v.getVisibility() != View.VISIBLE) return;
-        float dp = v.getResources().getDisplayMetrics().density;
-        int w = v.getWidth(), h = v.getHeight();
-        boolean wholeLayer = w >= root.getWidth() * 0.98f && h >= root.getHeight() * 0.9f;
-        boolean shaped = v.getBackground() != null || v.getClipToOutline();
-        if (v != root && !wholeLayer && shaped && Math.min(w, h) >= 120 * dp) {
-            Highlight.attach(v, Highlight.FOLDER);
-            found[0]++;
-            return;                 // outermost piece only: no glass inside glass
+    /** The launcher's Folder view inside the layer (class ...Folder, or a subclass of it). */
+    private static View folderView(View v, int depth) {
+        for (Class<?> c = v.getClass(); c != null && c != View.class; c = c.getSuperclass()) {
+            if (c.getName().endsWith(".Folder")) return v;
         }
-        if (v instanceof ViewGroup) {
+        if (v instanceof ViewGroup && depth < 3) {
             ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) walk(root, g.getChildAt(i), found);
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View f = folderView(g.getChildAt(i), depth + 1);
+                if (f != null) return f;
+            }
         }
+        return null;
     }
 
     /** For Diagnostics: what an opened folder is made of (class, size in dp, background, tracked). */
