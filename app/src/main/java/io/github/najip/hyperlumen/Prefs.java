@@ -70,6 +70,9 @@ public final class Prefs {
     // Grouped notifications: soft line between the notifications of one app (on by default)
     public static final String NOTIF_SEPARATOR = "notif_separator";
 
+    // Detailed diagnostics: extra probes and a saved backdrop picture. Off = nothing extra runs.
+    public static final String DEBUG = "debug";
+
     // Island (HyperOS's pill around the camera)
     public static final String ISLAND_ON = "island_on";
 

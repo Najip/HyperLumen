@@ -71,6 +71,8 @@ final class Find {
         String ck = "c." + key + "@" + stamp(apk);
         String hit = CACHE.getProperty(ck);
         if (hit != null) {
+            // Searched before and not there: don't start DexKit again on every start.
+            if (hit.isEmpty()) return null;
             c = X.cls(hit, cl);
             if (c != null) {
                 Report.put("find." + key, hit + " (cached)");
@@ -91,6 +93,8 @@ final class Find {
                 return c;
             }
             Report.put("find." + key, "DexKit found " + r.size() + " matches, skipped");
+            CACHE.setProperty(ck, "");
+            save();
         } catch (Throwable t) {
             Report.error("find " + key, t);
         }
@@ -119,9 +123,13 @@ final class Find {
             StringBuilder sb = new StringBuilder();
             for (MethodData d : r) {
                 if (out.size() >= 64) break;           // a hot helper: deoptimizing hundreds would cost more
-                Executable e = d.isConstructor() ? d.getConstructorInstance(cl) : d.getMethodInstance(cl);
-                out.add(e);
-                sb.append(d.getDescriptor()).append('\n');
+                try {
+                    Executable e = d.isConstructor() ? d.getConstructorInstance(cl) : d.getMethodInstance(cl);
+                    out.add(e);
+                    sb.append(d.getDescriptor()).append('\n');
+                } catch (Throwable one) {
+                    // One caller that can't be loaded must not lose the rest (or the cache).
+                }
             }
             CACHE.setProperty(ck, sb.toString());
             save();

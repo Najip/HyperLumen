@@ -143,7 +143,8 @@ final class Updater {
                 if (a.optBoolean("expired") || !a.getString("name").endsWith(".apk")) continue;
                 Build b = new Build();
                 b.runNumber = run.getLong("run_number");
-                b.sha = run.optString("head_sha", "").substring(0, 7);
+                String sha = run.optString("head_sha", "");
+                b.sha = sha.length() >= 7 ? sha.substring(0, 7) : sha;
                 b.artifactId = a.getLong("id");
                 b.name = a.getString("name");
                 b.size = a.optLong("size_in_bytes");

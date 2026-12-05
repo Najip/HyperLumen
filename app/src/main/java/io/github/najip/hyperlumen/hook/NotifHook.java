@@ -180,26 +180,28 @@ final class NotifHook {
         c.drawLine(inset, ly, w - inset, ly, SEP);
     }
 
-    private static final Map<View, Boolean> CHILD = new WeakHashMap<>();
+    private static final Map<Class<?>, Boolean> GROUP_CLASS = new java.util.HashMap<>();
 
     /**
      * A notification inside a group (its row sits in the group's NotificationChildrenContainer).
      * The group's own background covers the whole group, so the children draw plain glass with
      * no edge and the lines between them disappear.
+     *
+     * Looked up on every draw: a row joins or leaves a group while its background view stays the
+     * same object, so a remembered answer went stale. Only the class-name test is remembered.
      */
     private static boolean inGroup(View bg) {
-        Boolean b = CHILD.get(bg);
-        if (b != null && bg.isAttachedToWindow()) return b;
-        boolean r = false;
         int depth = 0;
         for (Object o = bg.getParent(); o instanceof View && depth < 8; o = ((View) o).getParent(), depth++) {
-            if (o.getClass().getName().endsWith("NotificationChildrenContainer")) {
-                r = true;
-                break;
+            Class<?> k = o.getClass();
+            Boolean is = GROUP_CLASS.get(k);
+            if (is == null) {
+                is = k.getName().endsWith("NotificationChildrenContainer");
+                GROUP_CLASS.put(k, is);
             }
+            if (is) return true;
         }
-        if (bg.isAttachedToWindow()) CHILD.put(bg, r);
-        return r;
+        return false;
     }
 
     private static int intOf(Field f, Object o, int def) {

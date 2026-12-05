@@ -78,9 +78,9 @@ final class Backdrop {
     // SystemUI state (main thread only)
     /** One picture per window (control center, shade, island): they don't overwrite each other. */
     private static final Map<View, Tex> TEX = new WeakHashMap<>();
-    private static final Map<View, Long> SEEN = new WeakHashMap<>();
     private static final Map<View, Boolean> STALE = new WeakHashMap<>();
     private static boolean inFlight;
+    private static WeakReference<View> flightRoot;
     private static final java.util.ArrayList<WeakReference<View>> PENDING = new java.util.ArrayList<>();
     private static int fails;
     private static boolean broken, reported;
@@ -100,18 +100,16 @@ final class Backdrop {
         if (broken) return null;
         View root = host.getRootView();
         if (root == null) return null;
-        long now = SystemClock.uptimeMillis();
-        Long last = SEEN.put(root, now);
         Tex t = TEX.get(root);
         if (STALE.remove(root) != null) {
             // The window was hidden and shown again: whatever we had may be another app.
             TEX.remove(root);
-            request(root);
+            request(root, false);
             return null;
         }
-        if (isShade(root)) lastPanel = new WeakReference<>(root);
+        if (isShade(root) && (lastPanel == null || lastPanel.get() != root)) lastPanel = new WeakReference<>(root);
         if (t == null) {
-            request(root);       // very first time only; afterwards pictures come from panelOpening
+            request(root, false);   // very first time only; afterwards pictures come from panelOpening
             return null;
         }
         return t;
@@ -123,8 +121,17 @@ final class Backdrop {
         TEX.remove(root);                 // free it; the panel is gone
     }
 
-    private static void request(View root) {
+    /**
+     * Take a picture for root's window. again = wanted even when one for this window is already
+     * being taken (a panel starts to open: that moment's picture is the right one).
+     *
+     * Without it, a draw that finds no picture yet doesn't queue a second one behind the picture
+     * the panel's opening already asked for: that second one was taken a moment later, with the
+     * panel already on screen, and replaced the good one.
+     */
+    private static void request(View root, boolean again) {
         if (inFlight) {
+            if (!again && flightRoot != null && flightRoot.get() == root) return;
             for (WeakReference<View> r : PENDING) if (r.get() == root) return;
             PENDING.add(new WeakReference<>(root));
             return;
@@ -133,6 +140,7 @@ final class Backdrop {
         if (own == null) return;          // without excluding ourselves we'd capture the glass itself
         inFlight = true;
         final WeakReference<View> rootRef = new WeakReference<>(root);
+        flightRoot = rootRef;
         final String[] names = skipNames(root);
         final java.io.File cacheDir = root.getContext().getCacheDir();
         final int display = root.getDisplay() != null ? root.getDisplay().getDisplayId() : 0;
@@ -147,11 +155,17 @@ final class Backdrop {
                 Bitmap shot = screenshot(display, own, frame, names);
                 if (shot != null) {
                     tex = blurLive(shot, blurPx);
+                    // Troubleshooting only: it copies the picture back from the GPU and writes a
+                    // PNG of what's on screen to disk.
                     long nowMs = SystemClock.uptimeMillis();
-                    if (nowMs - lastDebug > 2000) {      // live mode: not every picture
+                    if ((Conf.debug || Conf.glassTest) && nowMs - lastDebug > 2000) {
                         lastDebug = nowMs;
                         saveDebug(shot, cacheDir);
                     }
+                    // The blurred copy is what the glass uses: free the screenshot's buffer now
+                    // instead of whenever the garbage collector gets to it (live glass takes
+                    // many a second).
+                    if (tex != shot) shot.recycle();
                 }
             } catch (Throwable t) {
                 err = t;
@@ -186,7 +200,7 @@ final class Backdrop {
         View next = null;
         while (next == null && !PENDING.isEmpty()) next = PENDING.remove(0).get();
         if (next != null) {
-            request(next);
+            request(next, false);
             return;
         }
         if (root != null) scheduleLive(root);
@@ -226,7 +240,7 @@ final class Backdrop {
             liveSince = now;
             liveCount = 0;
         }
-        if (++liveCount % 50 == 0) {
+        if (++liveCount % 50 == 0 && Conf.debug) {
             float got = liveCount * 1000f / Math.max(1, now - liveSince);
             Report.put("glass.live_rate", String.format(java.util.Locale.ROOT,
                     "%.1f pictures/s (asked %d%s; display now %.0f Hz, max %.0f Hz)", got, fps,
@@ -237,7 +251,7 @@ final class Backdrop {
             livePending = false;
             if (!Conf.glassLive || !liveOpen(root) || !screenOn(root)) return;
             if (onKeyguard(root)) return;            // lock screen uses the wallpaper
-            request(root);
+            request(root, false);
         }, interval);
     }
 
@@ -293,7 +307,7 @@ final class Backdrop {
         lastPanel = new WeakReference<>(root);
         reopens++;
         if (reopens == 1 || reopens == 20 || reopens == 100) Report.put("glass.reopen", String.valueOf(reopens));
-        request(root);
+        request(root, true);
     }
 
     /**
@@ -368,7 +382,9 @@ final class Backdrop {
         final int which;
         final String name;
         Tex tex;
-        boolean loading, failed;
+        boolean loading;
+        int fails;
+        long retryAt;       // after a failure: not before this time (uptime ms)
 
         Slot(int which, String name) {
             this.which = which;
@@ -385,19 +401,57 @@ final class Backdrop {
         return slot(HOME, host.getContext());
     }
 
+    private static Context appCtx;
+    private static boolean attached;
+    private static float bakedClarity = -1f, bakedResolution = -1f;
+
     /**
-     * SystemUI: load the lock screen wallpaper ahead of time, so lock screen glass is there from
-     * the first frame instead of waiting for a screenshot. Also drop old pictures when the
-     * clarity setting changes (the blur is baked into them).
+     * Once per process, with the application context. lock: also load the lock screen wallpaper
+     * ahead of time (SystemUI), so lock screen glass is there from the first frame instead of
+     * waiting for a screenshot.
      */
-    static void preload(Context ctx) {
-        slot(LOCK, ctx);
-        Conf.onChange(() -> {
-            HOME.tex = null;
-            LOCK.tex = null;
-            TEX.clear();
-            GlassLayer.backdropChanged(null);
-        });
+    static void attach(Context ctx, boolean lock) {
+        if (ctx == null) return;
+        if (appCtx == null) appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        if (!attached) {
+            attached = true;
+            bakedClarity = Conf.clarity;
+            bakedResolution = Conf.resolution;
+            // The blur and the size are baked into the pictures: drop them when those two
+            // settings change. (Any other setting used to drop them too, and the launcher never
+            // did, so its glass kept the old blur until it restarted.)
+            Conf.onChange(() -> {
+                if (bakedClarity == Conf.clarity && bakedResolution == Conf.resolution) return;
+                bakedClarity = Conf.clarity;
+                bakedResolution = Conf.resolution;
+                dropWallpapers();
+                TEX.clear();
+                GlassLayer.backdropChanged(null);
+            });
+            // Started before the first unlock after boot, the wallpaper can't be read yet (it is
+            // encrypted until then): load it again once the phone is unlocked.
+            try {
+                appCtx.registerReceiver(new android.content.BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context c, android.content.Intent i) {
+                        dropWallpapers();
+                        GlassLayer.backdropChanged(null);
+                    }
+                }, new android.content.IntentFilter(android.content.Intent.ACTION_USER_UNLOCKED),
+                        Context.RECEIVER_NOT_EXPORTED);
+            } catch (Throwable t) {
+                Report.error("unlock listener", t);
+            }
+        }
+        if (lock) slot(LOCK, appCtx);
+    }
+
+    /** Forget both wallpaper pictures (and any earlier failure); the next draw loads them again. */
+    private static void dropWallpapers() {
+        HOME.tex = null;
+        LOCK.tex = null;
+        HOME.fails = LOCK.fails = 0;
+        HOME.retryAt = LOCK.retryAt = 0;
     }
 
     /** On the lock screen? Asked at most 4 times a second (it's a call into the system). */
@@ -417,15 +471,19 @@ final class Backdrop {
 
     private static Tex slot(final Slot slot, Context any) {
         if (slot.tex != null) return slot.tex;
-        if (slot.loading || slot.failed) return null;
+        if (slot.loading || SystemClock.uptimeMillis() < slot.retryAt) return null;
+        // Control center's plugin context has no application context on HyperOS: that made this
+        // throw, and the wallpaper was never loaded again after it changed.
+        Context app = any != null ? any.getApplicationContext() : null;
+        if (app == null) app = appCtx != null ? appCtx : any;
+        if (app == null) return null;
+        final Context ctx = app;
         slot.loading = true;
-        final Context ctx = any.getApplicationContext();
         if (!wallListening) {
             wallListening = true;
             try {
                 WallpaperManager.getInstance(ctx).addOnColorsChangedListener((colors, which) -> {
-                    HOME.tex = null;          // reloaded on the next draw
-                    LOCK.tex = null;
+                    dropWallpapers();         // reloaded on the next draw
                     GlassLayer.backdropChanged(null);
                 }, MAIN);
             } catch (Throwable t) {
@@ -459,6 +517,12 @@ final class Backdrop {
                     d.setBounds((w - dw) / 2, (h - dh) / 2, (w - dw) / 2 + dw, (h - dh) / 2 + dh);
                     d.draw(c);
                     tex = blur(b, blurPx);
+                    // WallpaperManager keeps the full-size wallpaper bitmap in this process
+                    // after getDrawable; we only need our small copy.
+                    try {
+                        wm.forgetLoadedWallpaper();
+                    } catch (Throwable ignored) {
+                    }
                 }
             } catch (Throwable t) {
                 err = t;
@@ -469,10 +533,14 @@ final class Backdrop {
                 slot.loading = false;
                 if (result == null) {
                     if (error != null) Report.error(slot.name, error);
-                    slot.failed = true;        // no permission or no wallpaper: rim only
+                    // No permission, no wallpaper, or too early after boot. Rim only for now;
+                    // tried again later, less and less often (15 s, 30 s ... up to 10 min).
+                    slot.fails = Math.min(slot.fails + 1, 6);
+                    slot.retryAt = SystemClock.uptimeMillis() + Math.min(600_000L, 7_500L << slot.fails);
                     Report.put(slot.name, "unavailable");
                     return;
                 }
+                slot.fails = 0;
                 slot.tex = new Tex(result, frame, null);
                 Report.put(slot.name, "ok " + result.getWidth() + "x" + result.getHeight());
                 GlassLayer.backdropChanged(null);
@@ -520,6 +588,7 @@ final class Backdrop {
             rc.drawBitmap(src, 0f, 0f, null);
             liveNode.endRecording();
             liveRenderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+            liveNode.discardDisplayList();          // it held the source picture until the next one
             Image img = liveReader.acquireNextImage();
             if (img == null) return src;
             HardwareBuffer hb = img.getHardwareBuffer();
@@ -591,16 +660,22 @@ final class Backdrop {
         }
     }
 
+    private static Method mViewRoot, mSurfaceControl;
+
     /** The surface of root's window, so the screenshot can leave it out. */
     static SurfaceControl surfaceOf(View root) {
         try {
-            Object vri = View.class.getMethod("getViewRootImpl").invoke(root);
+            if (mViewRoot == null) mViewRoot = View.class.getMethod("getViewRootImpl");
+            Object vri = mViewRoot.invoke(root);
             if (vri == null) {
                 ViewParent p = root.getParent();
                 vri = p;
             }
             if (vri == null) return null;
-            return (SurfaceControl) vri.getClass().getMethod("getSurfaceControl").invoke(vri);
+            if (mSurfaceControl == null || !mSurfaceControl.getDeclaringClass().isInstance(vri)) {
+                mSurfaceControl = vri.getClass().getMethod("getSurfaceControl");
+            }
+            return (SurfaceControl) mSurfaceControl.invoke(vri);
         } catch (Throwable t) {
             Report.error("glass surface", t);
             return null;
@@ -647,19 +722,24 @@ final class Backdrop {
     private static boolean titled;
     private static volatile boolean optionsReported;
 
-    private static Bitmap screenshot(int display, SurfaceControl exclude, float frameScale, String[] names) throws Exception {
+    // captureDisplay and its argument builder, looked up once (worker thread only). Live glass
+    // takes many pictures a second; looking these up by name for each one was wasted work.
+    private static Object wms;
+    private static java.lang.reflect.Constructor<?> builderNew;
+    private static Method bFrameScale, bExclude, bNames, bMode, bBuild, newListener, getBuffer, asBitmap, getHardwareBuffer;
+
+    private static void resolveCapture() throws Exception {
+        if (bBuild != null) return;
         Object wm = Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
-        if (capture == null) {
-            for (Method m : wm.getClass().getMethods()) {
-                if (m.getName().equals("captureDisplay") && m.getParameterTypes().length == 3) capture = m;
-            }
-            if (capture == null) throw new NoSuchMethodException("captureDisplay");
+        Method cap = null;
+        for (Method m : wm.getClass().getMethods()) {
+            if (m.getName().equals("captureDisplay") && m.getParameterTypes().length == 3) cap = m;
         }
+        if (cap == null) throw new NoSuchMethodException("captureDisplay");
         // The argument class moved between Android versions; captureDisplay itself tells us which.
-        Class<?> argsClass = capture.getParameterTypes()[1];
+        Class<?> argsClass = cap.getParameterTypes()[1];
         Class<?> outer = argsClass.getDeclaringClass();
         Class<?> builderClass = Class.forName(argsClass.getName() + "$Builder");
-        Object builder = builderClass.getDeclaredConstructor().newInstance();
         if (!optionsReported) {
             // Troubleshooting: which screenshot options this ROM has (looking for one that
             // really leaves the NotificationShade window out, for live glass behind video).
@@ -670,23 +750,54 @@ final class Backdrop {
             }
             Report.put("glass.capture_options", opts.toString());
         }
-        builderClass.getMethod("setFrameScale", float.class).invoke(builder, frameScale);
-        builderClass.getMethod("setExcludeLayers", SurfaceControl[].class)
-                .invoke(builder, (Object) new SurfaceControl[]{exclude});
+        builderNew = builderClass.getDeclaredConstructor();
+        bFrameScale = builderClass.getMethod("setFrameScale", float.class);
+        bExclude = builderClass.getMethod("setExcludeLayers", SurfaceControl[].class);
         try {
-            builderClass.getMethod("setExcludeOrIncludeLayerNames", String[].class).invoke(builder, (Object) names);
+            bNames = builderClass.getMethod("setExcludeOrIncludeLayerNames", String[].class);
         } catch (NoSuchMethodException ignored) {
         }
         try {
-            builderClass.getMethod("setCaptureMode", int.class).invoke(builder, 1);
+            bMode = builderClass.getMethod("setCaptureMode", int.class);
         } catch (NoSuchMethodException ignored) {
         }
-        Object args = builderClass.getMethod("build").invoke(builder);
-        Object listener = outer.getMethod("createSyncCaptureListener").invoke(null);
-        capture.invoke(wm, display, args, listener);
-        Object buffer = listener.getClass().getMethod("getBuffer").invoke(listener);
+        newListener = outer.getMethod("createSyncCaptureListener");
+        wms = wm;
+        capture = cap;
+        bBuild = builderClass.getMethod("build");     // last: marks everything above as resolved
+    }
+
+    private static Bitmap screenshot(int display, SurfaceControl exclude, float frameScale, String[] names) throws Exception {
+        resolveCapture();
+        Object builder = builderNew.newInstance();
+        bFrameScale.invoke(builder, frameScale);
+        bExclude.invoke(builder, (Object) new SurfaceControl[]{exclude});
+        if (bNames != null) bNames.invoke(builder, (Object) names);
+        if (bMode != null) bMode.invoke(builder, 1);
+        Object args = bBuild.invoke(builder);
+        Object listener = newListener.invoke(null);
+        capture.invoke(wms, display, args, listener);
+        if (getBuffer == null) getBuffer = listener.getClass().getMethod("getBuffer");
+        Object buffer = getBuffer.invoke(listener);
         if (buffer == null) return null;
-        return (Bitmap) buffer.getClass().getMethod("asBitmap").invoke(buffer);
+        if (asBitmap == null) {
+            asBitmap = buffer.getClass().getMethod("asBitmap");
+            try {
+                getHardwareBuffer = buffer.getClass().getMethod("getHardwareBuffer");
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        Bitmap b = (Bitmap) asBitmap.invoke(buffer);
+        // The bitmap keeps its own hold on the picture; close the screenshot's handle now rather
+        // than leaving it for the garbage collector.
+        if (b != null && getHardwareBuffer != null) {
+            try {
+                Object hb = getHardwareBuffer.invoke(buffer);
+                if (hb instanceof HardwareBuffer) ((HardwareBuffer) hb).close();
+            } catch (Throwable ignored) {
+            }
+        }
+        return b;
     }
 
     private Backdrop() {

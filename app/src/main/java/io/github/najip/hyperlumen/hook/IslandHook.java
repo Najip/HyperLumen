@@ -42,6 +42,8 @@ final class IslandHook {
     private static void watch(final View root, String title) {
         Report.put("island.window", title);
         final Runnable scan = () -> {
+            // Island edge switched off: nothing to find (looked at again when it's switched on).
+            if (!Highlight.enabled(Highlight.ISLAND)) return;
             try {
                 int[] found = {0};
                 StringBuilder names = new StringBuilder();
@@ -63,6 +65,12 @@ final class IslandHook {
             }
         });
         root.post(scan);
+        // Switched on later: a layout pass runs the scan above.
+        final java.lang.ref.WeakReference<View> ref = new java.lang.ref.WeakReference<>(root);
+        Conf.onChange(() -> {
+            View r = ref.get();
+            if (r != null && Highlight.enabled(Highlight.ISLAND)) r.requestLayout();
+        });
     }
 
     private static void walk(View root, View v, int[] found, StringBuilder names) {

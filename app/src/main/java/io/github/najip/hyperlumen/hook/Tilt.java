@@ -87,7 +87,13 @@ final class Tilt implements SensorEventListener {
             // ~30 updates a second, batched by the sensor hub when the CPU sleeps.
             // ~60 updates a second while glass is on screen (batched by the sensor hub otherwise).
             running = sm.registerListener(INSTANCE, sensor, 16_000, 50_000, MAIN);
-            if (running) MAIN.postDelayed(Tilt::checkIdle, IDLE_MS);
+            if (running) {
+                MAIN.postDelayed(Tilt::checkIdle, IDLE_MS);
+            } else {
+                // Refused: don't ask the sensor service again on every glass draw.
+                unavailable = true;
+                Report.put("glass.tilt", "sensor refused");
+            }
         } catch (Throwable t) {
             unavailable = true;
             Report.error("tilt", t);
@@ -181,7 +187,7 @@ final class Tilt implements SensorEventListener {
             Highlight.lightChanged(false);
         }
         long now = SystemClock.uptimeMillis();
-        if (now - reportTime > 3000) {          // Diagnostics: is the sensor feeding the glass?
+        if (Conf.debug && now - reportTime > 3000) {   // Diagnostics: is the sensor feeding the glass?
             reportTime = now;
             Report.put("glass.tilt_now", String.format(java.util.Locale.ROOT, "x %.2f y %.2f light %+.0f deg (%s)",
                     tx, ty, offset, Conf.gyroGravity ? "gravity" : "relative"));

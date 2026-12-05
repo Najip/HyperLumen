@@ -31,6 +31,10 @@ final class Conf {
     static volatile float clarity = .85f, lens = .5f, resolution = .3f, parallax = .4f, depth3d = .5f, gyroSens = .5f, parallaxSmooth = .3f;
     static volatile boolean gyroGravity = false, parallaxOn = true, parallaxFlip = false;
     static volatile int liveFps = 5;
+    /** Detailed diagnostics: per-frame probes, periodic reports, the saved backdrop picture. */
+    static volatile boolean debug = false;
+    /** Goes up every time the settings are read, so draw code can tell "nothing changed" cheaply. */
+    static volatile int gen;
 
     private static SharedPreferences sp;
     private static final List<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
@@ -98,9 +102,11 @@ final class Conf {
             parallaxOn = p.getBoolean(Prefs.PARALLAX_ON, true);
             parallaxFlip = p.getBoolean(Prefs.PARALLAX_FLIP, false);
             parallaxSmooth = clamp(p.getInt(Prefs.PARALLAX_SMOOTH, Prefs.PARALLAX_SMOOTH_DEF), 0, 100) / 100f;
+            debug = p.getBoolean(Prefs.DEBUG, false);
         } catch (Throwable t) {
             Report.error("settings", t);
         }
+        gen++;
     }
 
     /** Liquid glass is drawn at all (tier, master switch and its own switch). */

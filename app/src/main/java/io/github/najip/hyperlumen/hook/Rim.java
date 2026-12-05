@@ -122,7 +122,9 @@ final class Rim {
         boolean ring = sheenK <= 0f && glowK <= 0f;
         if (ring) {
             // Only shade the edge band: outer shape minus an inset copy (even-odd fill).
-            buildPath(l, t, r, b, rTop, rBottom, width, angleDeg, true);
+            // The ring's shape doesn't depend on the light: with tilt on, the angle changes every
+            // frame and must not rebuild the path.
+            buildPath(l, t, r, b, rTop, rBottom, width, 0f, true);
             c.drawPath(path, shaderPaint);
         } else {
             c.drawRect(l, t, r, b, shaderPaint);

@@ -101,7 +101,7 @@ final class Highlight {
             X.hook(android.view.ViewGroup.class.getMethod("dispatchTouchEvent", MotionEvent.class), new X.Hook() {
                 @Override
                 public boolean skip(Object self) {
-                    return Conf.tier < 1 || GlassLayer.ROOTS.isEmpty() || !GlassLayer.ROOTS.containsKey(self);
+                    return Conf.tier < 1 || X.offMain() || GlassLayer.ROOTS.isEmpty() || !GlassLayer.ROOTS.containsKey(self);
                 }
 
                 @Override
@@ -119,7 +119,7 @@ final class Highlight {
             X.hook(View.class.getMethod("dispatchTouchEvent", MotionEvent.class), new X.Hook() {
                 @Override
                 public boolean skip(Object self) {
-                    return Conf.tier < 1 || ((TRACKED.isEmpty() || !TRACKED.containsKey(self))
+                    return Conf.tier < 1 || X.offMain() || ((TRACKED.isEmpty() || !TRACKED.containsKey(self))
                             && !GlassLayer.ROOTS.containsKey(self));
                 }
 
@@ -155,7 +155,7 @@ final class Highlight {
             boolean ok = X.hook(db, new X.Hook() {
                 @Override
                 public boolean skip(Object self) {
-                    return TRACKED.isEmpty() || !TRACKED.containsKey(self) || !Conf.glassOn();
+                    return !Conf.glassOn() || X.offMain() || TRACKED.isEmpty() || !TRACKED.containsKey(self);
                 }
 
                 // Before HyperOS draws the piece's own background: the glass goes behind it, so
@@ -190,7 +190,7 @@ final class Highlight {
             X.hook(View.class.getDeclaredMethod("dispatchWindowVisibilityChanged", int.class), new X.Hook() {
                 @Override
                 public boolean skip(Object self) {
-                    return GlassLayer.ROOTS.isEmpty() || !GlassLayer.ROOTS.containsKey(self);
+                    return X.offMain() || GlassLayer.ROOTS.isEmpty() || !GlassLayer.ROOTS.containsKey(self);
                 }
 
                 @Override
@@ -210,7 +210,11 @@ final class Highlight {
             Spec s = TRACKED.get(v);
             if (s == null) continue;
             if (nativeToo) s.apply();
-            else if (s.overlay != null) s.overlay.invalidateSelf();
+            // Where the glass draws the edge (or this piece handed its glass on), the overlay
+            // draws nothing: GlassLayer.lightChanged() already redraws the glass itself.
+            else if (s.overlay != null && !((s.overlay.glassDrawn || s.overlay.delegated) && Conf.glassOn())) {
+                s.overlay.invalidateSelf();
+            }
         }
     }
 
@@ -340,14 +344,30 @@ final class Highlight {
             android.graphics.drawable.Drawable bg = v.getBackground();
             if (bg == null || (light(bg) && !Conf.glassTest)) return;
             savedAlpha = bg.getAlpha();
-            bg.setAlpha(Conf.glassTest ? 0 : Math.round(savedAlpha * (1f - 0.75f * Conf.clarity)));
+            setAlphaQuietly(bg, Conf.glassTest ? 0 : Math.round(savedAlpha * (1f - 0.75f * Conf.clarity)));
         }
 
         void restoreOwnBackground(View v) {
             if (savedAlpha < 0) return;
             android.graphics.drawable.Drawable bg = v.getBackground();
-            if (bg != null) bg.setAlpha(savedAlpha);
+            if (bg != null) setAlphaQuietly(bg, savedAlpha);
             savedAlpha = -1;
+        }
+
+        /**
+         * setAlpha tells the drawable's view to redraw. We change the alpha in the middle of that
+         * view's draw and put it back right after, so each frame asked for the next one: every
+         * glass piece with a background kept its whole window redrawing at the full refresh rate
+         * for as long as it was on screen. Detached from the view for the change, it stays quiet.
+         */
+        private static void setAlphaQuietly(android.graphics.drawable.Drawable d, int alpha) {
+            android.graphics.drawable.Drawable.Callback cb = d.getCallback();
+            d.setCallback(null);
+            try {
+                d.setAlpha(alpha);
+            } finally {
+                d.setCallback(cb);
+            }
         }
 
         private static boolean light(android.graphics.drawable.Drawable d) {

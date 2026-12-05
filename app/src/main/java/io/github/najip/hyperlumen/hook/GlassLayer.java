@@ -169,6 +169,10 @@ final class GlassLayer {
     private ValueAnimator pressAnim, glowAnim;
     private final java.lang.ref.WeakReference<View> host;
     private int tint;
+    // What the "settings" uniforms were last sent for (see draw).
+    private int uGen = -1, uStyle;
+    private float uL, uT, uR, uB, uRt, uRb, uK, uDp;
+    private boolean uNight;
     /** 0 = normal glass, 1 = plain (inside a group card: no lens, no lit edge), 2 = divided card. */
     int style;
 
@@ -220,6 +224,7 @@ final class GlassLayer {
             if (shader == null) {
                 shader = new RuntimeShader(GLASS_AGSL);
                 paint.setShader(shader);
+                uGen = -1;
             }
             if (bound != tex) {
                 shader.setInputShader("bd", tex.shader);
@@ -240,51 +245,59 @@ final class GlassLayer {
             float dp = v.getResources().getDisplayMetrics().density;
             boolean night = (v.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                     == Configuration.UI_MODE_NIGHT_YES;
-            float minSide = Math.min(r - l, b - t);
-            // A thin lens rim that pulls in only a little from outside: a wide pull made the
-            // colours around a tile stay in it while it scrolled.
-            // Lens edges 0..100: from a thin, gentle rim to a KernelSU-style thick lens (wide band,
-            // strong bend). Scaled down on small pieces so they don't turn inside out.
-            float lensPx = Math.min(minSide * (0.2f + 0.25f * Conf.lens), (5f + 25f * Conf.lens) * dp);
-            float refrPx = (2f + 42f * Conf.lens * Conf.lens) * dp * Math.min(1f, minSide / (60f * dp));
             double a = Math.toRadians(Tilt.angle(Conf.angle));
             int tier = Conf.tier;
 
+            // Sent on every draw: where the piece is, the light, touch and tilt.
             shader.setFloatUniform("mx", mv[0], mv[1], mv[2]);
             shader.setFloatUniform("my", mv[3], mv[4], mv[5]);
-            shader.setFloatUniform("box", l, t, r, b);
-            shader.setFloatUniform("radii", rTop, rBottom);
-            shader.setFloatUniform("lens", lensPx);
-            shader.setFloatUniform("refr", Conf.lens > 0f ? refrPx : 0f);
-            shader.setFloatUniform("chroma", (tier >= 2 ? 0.7f : 0.4f) * Conf.lens);
-            shader.setFloatUniform("sat", 1.25f + 0.2f * Conf.clarity);
-            // Dark mode: deeper glass so white text stays readable; light mode: bright glass.
-            shader.setFloatUniform("tone", night ? 0.74f : 0.97f);
-            shader.setFloatUniform("veil", night ? 0.10f : 0.16f);
-            if (night) shader.setFloatUniform("veilc", 0.08f, 0.08f, 0.10f);
-            else shader.setFloatUniform("veilc", 1f, 1f, 1f);
             shader.setFloatUniform("light", (float) -Math.cos(a), (float) Math.sin(a));
-            shader.setFloatUniform("spec", Math.min(1f, 0.35f + 0.65f * k));
-            shader.setFloatUniform("edgew", Math.max(1f, Conf.strokeWidth * 1.2f * dp));
             shader.setFloatUniform("press", press);
             shader.setFloatUniform("touch", gx, gy, tier >= 2 ? glow : 0f);
             shader.setFloatUniform("tint", ((tint >> 16) & 255) / 255f, ((tint >> 8) & 255) / 255f,
                     (tint & 255) / 255f, (tint >>> 24) / 255f * 0.92f);
-            shader.setFloatUniform("clear", Conf.glassTest ? 1f : 0f);
-            float tX = Tilt.tiltX(), tY = Tilt.tiltY();
-            shader.setFloatUniform("tilt", tX, tY);
-            shader.setFloatUniform("para", Conf.parallaxOn ? 40f * dp * Conf.parallax : 0f);
+            shader.setFloatUniform("tilt", Tilt.tiltX(), Tilt.tiltY());
             float flip = Conf.parallaxFlip ? -1f : 1f;
             shader.setFloatUniform("ptilt", flip * Tilt.parX(), flip * Tilt.parY());
-            shader.setFloatUniform("thick", Conf.depth3d);
-            shader.setFloatUniform("dark", style == 2 ? 0.35f : 0f);
-            if (style == 1) {
-                // Part of a bigger glass card: same picture, no edge of its own, so it blends in.
-                shader.setFloatUniform("refr", 0f);
-                shader.setFloatUniform("chroma", 0f);
-                shader.setFloatUniform("spec", 0f);
-            } else if (style == 2) {
-                shader.setFloatUniform("spec", Math.min(1f, 0.2f + 0.4f * k));
+
+            // The rest only depends on the settings, the piece's size and shape, and day/night.
+            // Each uniform is a call into native code with a name lookup, and a panel has dozens
+            // of pieces a frame, so these are sent again only when one of those changed.
+            int gen = Conf.gen;
+            if (uGen != gen || uL != l || uT != t || uR != r || uB != b || uRt != rTop || uRb != rBottom
+                    || uK != k || uDp != dp || uNight != night || uStyle != style) {
+                uGen = gen; uL = l; uT = t; uR = r; uB = b; uRt = rTop; uRb = rBottom;
+                uK = k; uDp = dp; uNight = night; uStyle = style;
+                float minSide = Math.min(r - l, b - t);
+                // Lens edges 0..100: from a thin, gentle rim to a KernelSU-style thick lens (wide
+                // band, strong bend). Scaled down on small pieces so they don't turn inside out.
+                float lensPx = Math.min(minSide * (0.2f + 0.25f * Conf.lens), (5f + 25f * Conf.lens) * dp);
+                float refrPx = (2f + 42f * Conf.lens * Conf.lens) * dp * Math.min(1f, minSide / (60f * dp));
+                shader.setFloatUniform("box", l, t, r, b);
+                shader.setFloatUniform("radii", rTop, rBottom);
+                shader.setFloatUniform("lens", lensPx);
+                shader.setFloatUniform("sat", 1.25f + 0.2f * Conf.clarity);
+                // Dark mode: deeper glass so white text stays readable; light mode: bright glass.
+                shader.setFloatUniform("tone", night ? 0.74f : 0.97f);
+                shader.setFloatUniform("veil", night ? 0.10f : 0.16f);
+                if (night) shader.setFloatUniform("veilc", 0.08f, 0.08f, 0.10f);
+                else shader.setFloatUniform("veilc", 1f, 1f, 1f);
+                shader.setFloatUniform("edgew", Math.max(1f, Conf.strokeWidth * 1.2f * dp));
+                shader.setFloatUniform("clear", Conf.glassTest ? 1f : 0f);
+                shader.setFloatUniform("para", Conf.parallaxOn ? 40f * dp * Conf.parallax : 0f);
+                shader.setFloatUniform("thick", Conf.depth3d);
+                shader.setFloatUniform("dark", style == 2 ? 0.35f : 0f);
+                if (style == 1) {
+                    // Part of a bigger glass card: same picture, no edge of its own, so it blends in.
+                    shader.setFloatUniform("refr", 0f);
+                    shader.setFloatUniform("chroma", 0f);
+                    shader.setFloatUniform("spec", 0f);
+                } else {
+                    shader.setFloatUniform("refr", Conf.lens > 0f ? refrPx : 0f);
+                    shader.setFloatUniform("chroma", (tier >= 2 ? 0.7f : 0.4f) * Conf.lens);
+                    shader.setFloatUniform("spec", style == 2 ? Math.min(1f, 0.2f + 0.4f * k)
+                            : Math.min(1f, 0.35f + 0.65f * k));
+                }
             }
             c.drawRect(l, t, r, b, paint);
             return true;
@@ -436,10 +449,7 @@ final class GlassLayer {
         @Override
         public void doFrame(long frameTimeNanos) {
             boolean stop = android.os.SystemClock.uptimeMillis() - lastKick > 1500;
-            for (View root : new ArrayList<>(ROOTS.keySet())) {
-                if (root == null) continue;
-                if (!stop && root.isShown()) checkMoved(root);
-            }
+            if (!stop) checkMoved(null);      // every glass window in one pass
             if (stop) {
                 polling = false;
                 return;
@@ -593,42 +603,59 @@ final class GlassLayer {
         return b.toString();
     }
 
+    private static boolean checking;
+
+    /** Redraw the glass of root's window (null = every window) that moved since it was drawn. */
     private static void checkMoved(View root) {
+        if (checking) return;
+        checking = true;
         checks++;
         if (checks == 1 || checks == 200 || checks == 2000) Report.put("glass.follow_checks", String.valueOf(checks));
-        try {
-            probe(root);
-        } catch (Throwable t) {
-            Report.error("probe", t);
-        }
-        for (Map.Entry<View, GlassLayer> e : new ArrayList<>(ALL.entrySet())) {
-            View v = e.getKey();
-            GlassLayer g = e.getValue();
-            if (v == null || g == null || !g.hasDrawn || g.bound == null || v.getRootView() != root || !v.isShown()) continue;
+        if (Conf.debug && root != null) {
             try {
-                g.mapping(v, g.bound);
-                for (int i = 0; i < 6; i++) {
-                    float tol = i == 2 || i == 5 ? 0.15f : 0.002f;      // translation: texture px
-                    if (Math.abs(g.mv[i] - g.drawnM[i]) > tol) {
-                        // Remember it as drawn now: if it can't draw (panel closing), we don't
-                        // ask for frames forever.
-                        System.arraycopy(g.mv, 0, g.drawnM, 0, 6);
-                        if (probe != null && probe.get() == v) probeMoves++;
-                        // Ask the view and its parent: some HyperOS containers redraw a child
-                        // only when they are invalidated themselves.
-                        v.invalidate();
-                        if (v.getParent() instanceof View) ((View) v.getParent()).invalidate();
-                        moves++;
-                        if (moves == 1 || moves == 50 || moves == 500) {
-                            Report.put("glass.follow", moves + " moves redrawn (last: " + v.getClass().getSimpleName()
-                                    + " moved to y=" + Math.round(g.mv[5] / Math.max(0.01f, g.bound.scale)) + ")");
-                        }
-                        break;
-                    }
-                }
+                probe(root);
             } catch (Throwable t) {
-                Report.error("glass move", t);
+                Report.error("probe", t);
             }
+        }
+        // Runs every frame while a panel moves: walk the map itself instead of copying it.
+        // Nothing in the loop touches ALL, so the only way the walk can break is the map
+        // dropping a collected view half-way; then this pass ends early and the next frame's
+        // pass covers it.
+        try {
+            for (Map.Entry<View, GlassLayer> e : ALL.entrySet()) {
+                View v = e.getKey();
+                GlassLayer g = e.getValue();
+                if (v == null || g == null || !g.hasDrawn || g.bound == null || !v.isAttachedToWindow()) continue;
+                if ((root != null && v.getRootView() != root) || !v.isShown()) continue;
+                try {
+                    g.mapping(v, g.bound);
+                    for (int i = 0; i < 6; i++) {
+                        float tol = i == 2 || i == 5 ? 0.15f : 0.002f;      // translation: texture px
+                        if (Math.abs(g.mv[i] - g.drawnM[i]) > tol) {
+                            // Remember it as drawn now: if it can't draw (panel closing), we don't
+                            // ask for frames forever.
+                            System.arraycopy(g.mv, 0, g.drawnM, 0, 6);
+                            if (probe != null && probe.get() == v) probeMoves++;
+                            // Ask the view and its parent: some HyperOS containers redraw a child
+                            // only when they are invalidated themselves.
+                            v.invalidate();
+                            if (v.getParent() instanceof View) ((View) v.getParent()).invalidate();
+                            moves++;
+                            if (moves == 1 || moves == 50 || moves == 500) {
+                                Report.put("glass.follow", moves + " moves redrawn (last: " + v.getClass().getSimpleName()
+                                        + " moved to y=" + Math.round(g.mv[5] / Math.max(0.01f, g.bound.scale)) + ")");
+                            }
+                            break;
+                        }
+                    }
+                } catch (Throwable t) {
+                    Report.error("glass move", t);
+                }
+            }
+        } catch (java.util.ConcurrentModificationException ignored) {
+        } finally {
+            checking = false;
         }
     }
 
@@ -657,6 +684,8 @@ final class GlassLayer {
         return max;
     }
 
+    private static final android.graphics.Rect VISIBLE_RECT = new android.graphics.Rect();
+
     static boolean anyVisible() {
         return anyVisibleIn(null);
     }
@@ -669,7 +698,7 @@ final class GlassLayer {
             if (g == null || !g.hasDrawn) continue;
             float alpha = 1f;
             for (Object o = v; o instanceof View; o = ((View) o).getParent()) alpha *= ((View) o).getAlpha();
-            if (alpha > 0.02f && v.getWidth() > 0 && v.getGlobalVisibleRect(new android.graphics.Rect())) return true;
+            if (alpha > 0.02f && v.getWidth() > 0 && v.getGlobalVisibleRect(VISIBLE_RECT)) return true;
         }
         return false;
     }

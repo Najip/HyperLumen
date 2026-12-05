@@ -172,6 +172,15 @@ final class X {
         return deopt(all);
     }
 
+    /**
+     * Not on the main thread. Our view maps are plain (not thread-safe) and only ever touched on
+     * the main thread; hooks on framework methods that another thread may call (a view inflated
+     * in the background) check this first and step aside.
+     */
+    static boolean offMain() {
+        return android.os.Looper.myLooper() != android.os.Looper.getMainLooper();
+    }
+
     static void log(String msg) {
         if (x != null) x.log(Log.INFO, "HyperLumen", msg);
     }

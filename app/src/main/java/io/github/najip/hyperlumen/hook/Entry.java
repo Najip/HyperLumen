@@ -80,7 +80,7 @@ public class Entry extends XposedModule {
                 @Override
                 public void after(X.Call c) {
                     Report.attach((Context) c.args[0]);
-                    if ("systemui".equals(Report.proc)) Backdrop.preload((Context) c.args[0]);
+                    Backdrop.attach((Context) c.args[0], "systemui".equals(Report.proc));
                 }
             });
         } catch (Throwable t) {

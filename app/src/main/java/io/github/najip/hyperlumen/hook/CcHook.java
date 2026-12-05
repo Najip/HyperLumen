@@ -39,6 +39,7 @@ final class CcHook {
     private static final Set<ClassLoader> PLUGIN = Collections.newSetFromMap(new WeakHashMap<>());
     /** Views we already decided are not ours (SystemUI's own blurred views, e.g. notifications). */
     private static final Map<View, Boolean> NOT_CC = new WeakHashMap<>();
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
     private static boolean frameworkDone;
     private static int seen;
 
@@ -52,7 +53,13 @@ final class CcHook {
             if (X.hook(blend, new X.Hook() {
                 @Override
                 public void after(X.Call c) {
-                    View v = (View) c.self;
+                    final View v = (View) c.self;
+                    if (X.offMain()) {
+                        // Set from a background thread (a view being inflated there): our maps
+                        // are main-thread only, so look at it from the main thread instead.
+                        MAIN.post(() -> consider(v));
+                        return;
+                    }
                     consider(v);                 // new control center piece? start tracking it
                     if (switching) return;      // our own clear/restore call
                     if (Highlight.tracked(v) && c.args[0] instanceof ArrayList) {
@@ -66,7 +73,7 @@ final class CcHook {
             X.hook(View.class.getMethod("setMiViewBlurMode", int.class), new X.Hook() {
                 @Override
                 public boolean skip(Object self) {
-                    return switching || CLEARED.isEmpty() || !CLEARED.containsKey(self);
+                    return switching || X.offMain() || CLEARED.isEmpty() || !CLEARED.containsKey(self);
                 }
 
                 @Override
@@ -417,7 +424,7 @@ final class CcHook {
      * scale or duplicate the slider).
      */
     static void sliderDragProbe(View root, MotionEvent e) {
-        if (e.getActionMasked() != MotionEvent.ACTION_MOVE) return;
+        if (!Conf.debug || e.getActionMasked() != MotionEvent.ACTION_MOVE) return;
         long now = android.os.SystemClock.uptimeMillis();
         if (now - dragProbeAt < 1500) return;
         dragProbeAt = now;
