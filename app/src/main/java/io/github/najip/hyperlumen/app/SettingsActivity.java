@@ -519,7 +519,7 @@ public final class SettingsActivity extends Activity {
         c.addView(when(slider("Strength", null, Prefs.NOTIF_STRENGTH, Prefs.NOTIF_STRENGTH_DEF, 0, 100, ""), notif));
         c.addView(when(note("Several notifications from one app"), notif));
         c.addView(when(choice(Prefs.NOTIF_GROUP, Prefs.NOTIF_GROUP_DEF, new String[]{"Separate cards", "One card"}, new String[]{
-                "Like iOS: opened, each notification is its own glass card with a small gap. Needs liquid glass; without it groups stay one card.",
+                "Like iOS: closed, the group is a stack with two card edges peeking out under it; opened, each notification is its own glass card. Needs liquid glass; without it groups stay one card.",
                 "The group is one glass card with its notifications inside it."}), notif));
         c.addView(when(toggle("Line between them", "A soft line between the notifications inside the one card.",
                 Prefs.NOTIF_SEPARATOR, true), () -> on() && b(Prefs.NOTIF_ON, true) && i(Prefs.NOTIF_GROUP, Prefs.NOTIF_GROUP_DEF) == 1));
@@ -612,7 +612,7 @@ public final class SettingsActivity extends Activity {
         return choice(Prefs.TIER, Prefs.TIER_DEF, new String[]{"Efficient", "Balanced", "Premium"}, new String[]{
                 "Only HyperOS's own edge, or a simple line where it has none. Lowest power. No liquid glass.",
                 "Adds liquid glass, a GPU-shaded rim light and a soft sheen. Recommended.",
-                "Stronger colour split in the glass, a glow that follows your finger, and tilt light on the launcher."});
+                "Stronger colour split in the glass, a brighter glow under your finger, and tilt light on the launcher."});
     }
 
     /** Pick one of a few named options (stored as its index), with the chosen one's description underneath. */

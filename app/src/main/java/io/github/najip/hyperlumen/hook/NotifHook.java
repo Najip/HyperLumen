@@ -58,7 +58,7 @@ final class NotifHook {
                 View v = (View) c.self;
                 if (!cards()) return;
                 int role = role(v);
-                if ((role == CHILD_OPEN || role == GROUP_OPEN) && Backdrop.ready(v)) c.setResult(null);
+                if ((role == CHILD_OPEN || role == GROUP_OPEN || role == GROUP_CLOSED) && Backdrop.ready(v)) c.setResult(null);
             }
 
             @Override
@@ -177,6 +177,7 @@ final class NotifHook {
                 return;
             }
             if (role == SINGLE && rt > 0f) cardRadius = rt;      // what a card's corners are on this ROM
+            if (role == GROUP_CLOSED && Backdrop.ready(v) && stack(v, c, g, dp, top, bottom, w, rt, rb, k)) return;
         }
         boolean child = inGroup(v);
         g.style = child ? 1 : 0;
@@ -223,11 +224,36 @@ final class NotifHook {
     //   a group itself?   row.isSummaryWithChildren(), else: row's field mIsSummaryWithChildren
     //   opened?           row.isGroupExpanded(), else: the children container's field mChildrenExpanded
     // UNKNOWN when one of them can't be answered on this ROM: then groups are drawn as one card.
-    private static final int UNKNOWN = -1, SINGLE = 0, CHILD_CLOSED = 1, CHILD_OPEN = 2, GROUP_OPEN = 3;
+    private static final int UNKNOWN = -1, SINGLE = 0, CHILD_CLOSED = 1, CHILD_OPEN = 2, GROUP_OPEN = 3, GROUP_CLOSED = 4;
     private static final Map<Class<?>, Object[]> ROW_API = new java.util.HashMap<>();
     private static final Map<Class<?>, Field> OPEN_FIELD = new java.util.HashMap<>();
     private static float cardRadius;
     private static boolean apiReported;
+
+    /**
+     * A closed group as a stack, like iOS: the group's card with the bottom edges of two more
+     * cards showing under it, each a little narrower and fainter. Everything stays inside the
+     * view (the card gives up 6 dp at the bottom for the two edges), so nothing depends on
+     * whether HyperOS lets a notification draw outside its own bounds.
+     */
+    private static boolean stack(View v, Canvas c, GlassLayer g, float dp, float top, float bottom, float w,
+                                 float rt, float rb, float k) {
+        float step = 3f * dp;
+        float cardBottom = bottom - 2f * step;
+        if (cardBottom - top < 40 * dp || w < 120 * dp) return false;
+        GlassLayer[] under = GlassLayer.extras(v);
+        // Back to front. Only the bottom of each shows; it starts high enough to have its corners.
+        float from = Math.max(top, cardBottom - 2f * rb - step);
+        for (int i = 1; i >= 0; i--) {
+            float inset = (i + 1) * 11f * dp;
+            under[i].style = 1;                 // plain: no lens or lit edge of its own
+            under[i].text = true;
+            under[i].alpha = i == 1 ? 0.45f : 0.7f;
+            under[i].draw(v, c, inset, from, w - inset, cardBottom + (i + 1) * step, rb, rb, k);
+        }
+        g.style = 0;
+        return g.draw(v, c, 0, top, w, cardBottom, rt, rb, k);
+    }
 
     /** Groups are drawn as separate cards (the setting, and glass is on: the cards are glass). */
     private static boolean cards() {
@@ -274,7 +300,7 @@ final class NotifHook {
             }
             report(k, "ok");
             if (child) return open ? CHILD_OPEN : CHILD_CLOSED;
-            return open ? GROUP_OPEN : SINGLE;
+            return open ? GROUP_OPEN : GROUP_CLOSED;
         } catch (Throwable t) {
             Report.error("notif group state", t);
             return UNKNOWN;

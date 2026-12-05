@@ -106,6 +106,11 @@ final class GlassLayer {
             // the phone tilts towards, like a slab of glass seen at an angle.
             + "  float side = dot(n, tilt);\n"
             + "  float2 s = c + p * (1.0 - mag) + n * (refr * bend * (1.0 + 0.8 * thick * side)) - ptilt * para;\n"
+            // Pressed: the glass bulges under the finger, magnifying what is behind it there.
+            + "  if (press > 0.0) {\n"
+            + "    float2 tv = xy - touch.xy;\n"
+            + "    s -= tv * (0.20 * press * exp(-length(tv) / max(min(hs.x, hs.y) * 1.1, 1.0)));\n"
+            + "  }\n"
             + "  float3 col;\n"
             + "  if (chroma > 0.0) {\n"
             + "    float2 o = n * (refr * bend * chroma * 0.3);\n"
@@ -238,6 +243,22 @@ final class GlassLayer {
         return ALL.get(v);
     }
 
+    private static final Map<View, GlassLayer[]> EXTRA = new WeakHashMap<>();
+
+    /**
+     * Two more layers for the same view: the edges of the cards "underneath" a closed
+     * notification group. Not in ALL: they are drawn with the view's own glass and need no
+     * following of their own.
+     */
+    static GlassLayer[] extras(View v) {
+        GlassLayer[] e = EXTRA.get(v);
+        if (e == null) {
+            e = new GlassLayer[]{new GlassLayer(v), new GlassLayer(v)};
+            EXTRA.put(v, e);
+        }
+        return e;
+    }
+
     /**
      * Draw glass in (l,t,r,b) of canvas c (the view's own drawing coordinates).
      * Returns false when there is nothing to draw yet (no backdrop, or turned off).
@@ -283,7 +304,8 @@ final class GlassLayer {
             shader.setFloatUniform("my", mv[3], mv[4], mv[5]);
             shader.setFloatUniform("light", (float) -Math.cos(a), (float) Math.sin(a));
             shader.setFloatUniform("press", press);
-            shader.setFloatUniform("touch", gx, gy, tier >= 2 ? glow : 0f);
+            // The glow under the finger: full on Premium, softer on Balanced.
+            shader.setFloatUniform("touch", gx, gy, tier >= 2 ? glow : glow * 0.55f);
             shader.setFloatUniform("tint", ((tint >> 16) & 255) / 255f, ((tint >> 8) & 255) / 255f,
                     (tint & 255) / 255f, (tint >>> 24) / 255f * 0.92f);
             shader.setFloatUniform("tilt", Tilt.tiltX(), Tilt.tiltY());
@@ -443,8 +465,8 @@ final class GlassLayer {
         } else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
             g.animatePress(0f, 420, true);
             g.animateGlow(0f, 420);
-        } else if (Conf.tier >= 2) {
-            v.invalidate();
+        } else {
+            v.invalidate();     // the bulge and the glow follow the finger
         }
     }
 
@@ -462,7 +484,6 @@ final class GlassLayer {
     }
 
     private void animateGlow(float to, long ms) {
-        if (Conf.tier < 2) return;
         if (glowAnim != null) glowAnim.cancel();
         glowAnim = ValueAnimator.ofFloat(glow, to);
         glowAnim.setDuration(ms);
