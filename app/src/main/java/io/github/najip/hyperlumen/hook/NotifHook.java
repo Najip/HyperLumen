@@ -49,6 +49,18 @@ final class NotifHook {
                 return !Conf.master || !Conf.notif || fails > 5;
             }
 
+            // Separate cards: where our glass replaces HyperOS's own background (the notifications
+            // of an opened group, each a card of its own) or nothing is drawn at all (the opened
+            // group's own card behind them), HyperOS's background is left out.
+            @Override
+            public void before(X.Call c) {
+                if (c.args.length != 1 || !(c.args[0] instanceof Canvas)) return;
+                View v = (View) c.self;
+                if (!cards()) return;
+                int role = role(v);
+                if ((role == CHILD_OPEN || role == GROUP_OPEN) && Backdrop.ready(v)) c.setResult(null);
+            }
+
             @Override
             public void after(X.Call c) {
                 if (c.args.length != 1 || !(c.args[0] instanceof Canvas)) return;
@@ -144,6 +156,27 @@ final class NotifHook {
         // A group is one glass card: the notifications inside draw plain glass (no edge of their
         // own, which made stacked lines) and a soft separator at their top.
         GlassLayer g = GlassLayer.of(v);
+        if (cards()) {
+            int role = role(v);
+            // A closed group is one card: the lines inside it get nothing of their own. An opened
+            // group's own card disappears: its notifications are the cards now.
+            if (role == CHILD_CLOSED || role == GROUP_OPEN) return;
+            if (role == CHILD_OPEN) {
+                // Its own card: full glass with a lit edge, the same corners as a single
+                // notification, and a little air above and below so the cards read as separate.
+                float gap = 3.5f * dp;
+                float ct = top + gap, cb = bottom - gap;
+                if (cb - ct < 24 * dp) return;
+                float cr = Math.min(cardRadius > 0f ? cardRadius : 20 * dp, (cb - ct) / 2f);
+                g.style = 0;
+                if (g.draw(v, c, 0, ct, w, cb, cr, cr, k)) return;
+                float childSheen = tier >= 1 ? k * (tier >= 2 ? 0.8f : 0.5f) : 0f;
+                rim.draw(c, 0, ct, w, cb, cr, cr, Conf.strokeWidth * dp, Tilt.angle(Conf.angle),
+                        k, childSheen, 0f, 0f, 0f, tier >= 1);
+                return;
+            }
+            if (role == SINGLE && rt > 0f) cardRadius = rt;      // what a card's corners are on this ROM
+        }
         boolean child = inGroup(v);
         g.style = child ? 1 : 0;
         boolean glass = g.draw(v, c, 0, top, w, bottom, rt, rb, k);
@@ -178,6 +211,53 @@ final class NotifHook {
         }
         float ly = y + SEP.getStrokeWidth() / 2f;
         c.drawLine(inset, ly, w - inset, ly, SEP);
+    }
+
+    // ------------------------------------------------------------------ groups as separate cards
+    //
+    // What a background view is, asked from its row (ExpandableNotificationRow's own methods,
+    // found once per row class). UNKNOWN when this ROM's row doesn't have them: then groups are
+    // drawn as one card, as before.
+    private static final int UNKNOWN = -1, SINGLE = 0, CHILD_CLOSED = 1, CHILD_OPEN = 2, GROUP_OPEN = 3;
+    private static final Map<Class<?>, java.lang.reflect.Method[]> ROW_API = new java.util.HashMap<>();
+    private static final java.lang.reflect.Method[] NO_API = new java.lang.reflect.Method[0];
+    private static float cardRadius;
+    private static boolean apiReported;
+
+    /** Groups are drawn as separate cards (the setting, and glass is on: the cards are glass). */
+    private static boolean cards() {
+        return Conf.notifGroup == 0 && Conf.glassOn();
+    }
+
+    private static int role(View bg) {
+        Object row = bg.getParent();
+        if (!(row instanceof View)) return UNKNOWN;
+        java.lang.reflect.Method[] api = ROW_API.get(row.getClass());
+        if (api == null) {
+            java.lang.reflect.Method child = X.method(row.getClass(), "isChildInGroup");
+            java.lang.reflect.Method summary = X.method(row.getClass(), "isSummaryWithChildren");
+            java.lang.reflect.Method open = X.method(row.getClass(), "isGroupExpanded");
+            api = child != null && summary != null && open != null
+                    ? new java.lang.reflect.Method[]{child, summary, open} : NO_API;
+            ROW_API.put(row.getClass(), api);
+            if (!apiReported || api != NO_API) {
+                apiReported = true;
+                Report.put("notif.group_api", api != NO_API ? "ok (" + row.getClass().getSimpleName() + ")"
+                        : "not on " + row.getClass().getName() + ": groups stay one card");
+            }
+        }
+        if (api == NO_API) return UNKNOWN;
+        try {
+            boolean child = Boolean.TRUE.equals(api[0].invoke(row));
+            boolean summary = Boolean.TRUE.equals(api[1].invoke(row));
+            if (!child && !summary) return SINGLE;
+            boolean open = Boolean.TRUE.equals(api[2].invoke(row));
+            if (child) return open ? CHILD_OPEN : CHILD_CLOSED;
+            return open ? GROUP_OPEN : SINGLE;
+        } catch (Throwable t) {
+            Report.error("notif group state", t);
+            return UNKNOWN;
+        }
     }
 
     private static final Map<Class<?>, Boolean> GROUP_CLASS = new java.util.HashMap<>();

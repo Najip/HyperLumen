@@ -115,6 +115,15 @@ final class Backdrop {
         return t;
     }
 
+    /** Is there a picture for host's window right now? Never asks for one. Main thread. */
+    static boolean ready(View host) {
+        if (wallpaperMode) return HOME.tex != null;
+        if (onKeyguard(host) && LOCK.tex != null) return true;
+        if (broken) return false;
+        View root = host.getRootView();
+        return root != null && TEX.get(root) != null && !STALE.containsKey(root);
+    }
+
     /** Window visibility changed (see GlassLayer): a hidden window's picture is stale. */
     static void windowHidden(View root) {
         STALE.put(root, Boolean.TRUE);

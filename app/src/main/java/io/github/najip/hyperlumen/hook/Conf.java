@@ -31,6 +31,7 @@ final class Conf {
     static volatile float clarity = .85f, lens = .5f, resolution = .3f, parallax = .4f, depth3d = .5f, gyroSens = .5f, parallaxSmooth = .3f;
     static volatile boolean gyroGravity = false, parallaxOn = true, parallaxFlip = false;
     static volatile int liveFps = 5;
+    static volatile int notifGroup = Prefs.NOTIF_GROUP_DEF;
     /** Detailed diagnostics: per-frame probes, periodic reports, the saved backdrop picture. */
     static volatile boolean debug = false;
     /** Goes up every time the settings are read, so draw code can tell "nothing changed" cheaply. */
@@ -90,6 +91,7 @@ final class Conf {
             tilt = p.getBoolean(Prefs.GLASS_TILT, false);
             island = p.getBoolean(Prefs.ISLAND_ON, false);
             notifSeparator = p.getBoolean(Prefs.NOTIF_SEPARATOR, true);
+            notifGroup = clamp(p.getInt(Prefs.NOTIF_GROUP, Prefs.NOTIF_GROUP_DEF), 0, 1);
             glassTest = p.getBoolean(Prefs.GLASS_TEST, false);
             glassLive = p.getBoolean(Prefs.GLASS_LIVE, false);
             liveFps = clamp(p.getInt(Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF), 1, 240);

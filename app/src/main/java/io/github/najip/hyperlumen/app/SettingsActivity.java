@@ -515,8 +515,12 @@ public final class SettingsActivity extends Activity {
         c.addView(when(toggle("Notification cards", "Shade, heads-up and lock screen.", Prefs.NOTIF_ON, true), this::on));
         BooleanSupplier notif = () -> on() && b(Prefs.NOTIF_ON, true);
         c.addView(when(slider("Strength", null, Prefs.NOTIF_STRENGTH, Prefs.NOTIF_STRENGTH_DEF, 0, 100, ""), notif));
-        c.addView(when(toggle("Line between grouped notifications", "A soft line between notifications of the same app. Off: the group is one clean card.",
-                Prefs.NOTIF_SEPARATOR, true), notif));
+        c.addView(when(note("Several notifications from one app"), notif));
+        c.addView(when(choice(Prefs.NOTIF_GROUP, Prefs.NOTIF_GROUP_DEF, new String[]{"Separate cards", "One card"}, new String[]{
+                "Like iOS: opened, each notification is its own glass card with a small gap. Needs liquid glass; without it groups stay one card.",
+                "The group is one glass card with its notifications inside it."}), notif));
+        c.addView(when(toggle("Line between them", "A soft line between the notifications inside the one card.",
+                Prefs.NOTIF_SEPARATOR, true), () -> on() && b(Prefs.NOTIF_ON, true) && i(Prefs.NOTIF_GROUP, Prefs.NOTIF_GROUP_DEF) == 1));
 
         c = card("Control center");
         c.addView(when(toggle("Tiles, cards and sliders", "Every glass piece gets the lit edge, not just some.", Prefs.CC_ON, true), this::on));
@@ -603,11 +607,14 @@ public final class SettingsActivity extends Activity {
 
     /** Three-way quality choice with the chosen tier's description underneath. */
     private View tierPicker() {
-        final String[] names = {"Efficient", "Balanced", "Premium"};
-        final String[] about = {
+        return choice(Prefs.TIER, Prefs.TIER_DEF, new String[]{"Efficient", "Balanced", "Premium"}, new String[]{
                 "Only HyperOS's own edge, or a simple line where it has none. Lowest power. No liquid glass.",
                 "Adds liquid glass, a GPU-shaded rim light and a soft sheen. Recommended.",
-                "Stronger colour split in the glass, a glow that follows your finger, and tilt light on the launcher."};
+                "Stronger colour split in the glass, a glow that follows your finger, and tilt light on the launcher."});
+    }
+
+    /** Pick one of a few named options (stored as its index), with the chosen one's description underneath. */
+    private View choice(final String key, final int def, final String[] names, final String[] about) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         LinearLayout bar = new LinearLayout(this);
@@ -619,7 +626,7 @@ public final class SettingsActivity extends Activity {
         desc.setPadding(px(2), px(10), px(2), px(4));
         final TextView[] opts = new TextView[names.length];
         final Runnable show = () -> {
-            int cur = Math.max(0, Math.min(2, i(Prefs.TIER, Prefs.TIER_DEF)));
+            int cur = Math.max(0, Math.min(names.length - 1, i(key, def)));
             for (int n = 0; n < opts.length; n++) {
                 boolean sel = n == cur;
                 opts[n].setBackground(sel ? round(cAccent, 12) : ripple(Color.TRANSPARENT, 12));
@@ -629,12 +636,12 @@ public final class SettingsActivity extends Activity {
             desc.setText(about[cur]);
         };
         for (int n = 0; n < names.length; n++) {
-            final int tier = n;
+            final int index = n;
             TextView t = text(names[n], 14, true);
             t.setGravity(Gravity.CENTER);
             t.setPadding(0, px(11), 0, px(11));
             t.setOnClickListener(v -> {
-                putIntNow(Prefs.TIER, tier);
+                putIntNow(key, index);
                 show.run();
             });
             opts[n] = t;

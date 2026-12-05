@@ -67,7 +67,13 @@ public final class Prefs {
     // Troubleshooting: glass drawn as a plain window onto the backdrop (no blur, lens or tint)
     public static final String GLASS_TEST = "glass_test";
 
-    // Grouped notifications: soft line between the notifications of one app (on by default)
+    // Grouped notifications (several from one app).
+    //  0 = separate cards, like iOS: opened, every notification is its own glass card with a gap;
+    //      the group has no card behind them.
+    //  1 = one card: the group is one glass card with the notifications inside it.
+    public static final String NOTIF_GROUP = "notif_group";
+    public static final int NOTIF_GROUP_DEF = 0;
+    // One card only: soft line between the notifications (on by default)
     public static final String NOTIF_SEPARATOR = "notif_separator";
 
     // Detailed diagnostics: extra probes and a saved backdrop picture. Off = nothing extra runs.
