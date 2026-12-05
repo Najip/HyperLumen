@@ -99,11 +99,15 @@ final class HomeHook {
     }
 
     /**
-     * An opened folder. HyperOS 3 draws no panel behind its icons, and a first try at drawing one
-     * (wrapped around the icons) came out as a full-screen outline that popped in and out with
-     * no transition, so it is off again. What is left is the groundwork for doing it properly:
-     * the first time a folder is shown, Diagnostics gets what the folder layer is made of and
-     * where its icons are, which is what the panel's shape and timing have to come from.
+     * An opened folder, like iOS: a glass panel wrapped around its icons. HyperOS 3 draws no
+     * panel of its own there.
+     *
+     * The panel is drawn inside FolderView (the view that holds the title and the icon grid;
+     * the layer is FolderCling > FitSystemWindowView > FolderView, from this ROM's own folder
+     * tree in Diagnostics). Drawn there, it inherits whatever animation HyperOS runs on the
+     * layer when a folder opens and closes, so it fades and scales with the icons instead of
+     * popping in - the first try drew on the whole layer and did exactly that. Its shape wraps
+     * the icon views (Highlight.PANEL), so it grows with the folder's contents.
      */
     private static void launcher(ClassLoader cl) {
         StringBuilder how = new StringBuilder();
@@ -114,7 +118,7 @@ final class HomeHook {
             if (built != null && X.hook(built, new X.Hook() {
                 @Override
                 public boolean skip(Object self) {
-                    return treeReported || !cling.isInstance(self);     // the method may be View's own
+                    return !cling.isInstance(self);     // the method may be View's own
                 }
 
                 @Override
@@ -123,16 +127,19 @@ final class HomeHook {
                 }
             })) how.append(cling.getName()).append(' ');
         }
-        Report.put("home.folder_panel", how.length() > 0 ? "off; watching " + how.toString().trim() : "off; folder layer not found");
+        Report.put("home.folder_panel", how.length() > 0 ? "watching " + how.toString().trim() : "folder layer not found");
     }
 
     private static boolean treeReported;
+    private static boolean panelReported;
 
-    /** root = the layer an opened folder is shown in: describe it once, when a folder is showing. */
+    /** root = the layer an opened folder is shown in: put the panel on its FolderView. */
     private static void folderLayer(final View root) {
+        root.post(() -> attachPanel(root));
         root.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
             @Override
             public void onGlobalLayout() {
+                attachPanel(root);              // in case FolderView arrives after inflate
                 if (treeReported || root.getWidth() <= 0 || !root.isShown()) return;
                 treeReported = true;
                 try {
@@ -147,6 +154,35 @@ final class HomeHook {
                 }
             }
         });
+    }
+
+    private static void attachPanel(View root) {
+        try {
+            View fv = byClassName(root, "FolderView", 0);
+            if (fv == null || Highlight.tracked(fv)) return;
+            Highlight.attach(fv, Highlight.PANEL);
+            if (!panelReported) {
+                panelReported = true;
+                Report.put("home.folder_panel", "panel on " + fv.getClass().getName());
+            }
+        } catch (Throwable t) {
+            Report.error("folder panel", t);
+        }
+    }
+
+    /** The first view under v whose class (or a superclass) is named like simple, a few levels deep. */
+    private static View byClassName(View v, String simple, int depth) {
+        for (Class<?> c = v.getClass(); c != null && c != View.class; c = c.getSuperclass()) {
+            if (c.getSimpleName().equals(simple)) return v;
+        }
+        if (v instanceof ViewGroup && depth < 3) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View f = byClassName(g.getChildAt(i), simple, depth + 1);
+                if (f != null) return f;
+            }
+        }
+        return null;
     }
 
     /** For Diagnostics: what an opened folder is made of (class, place and size in dp, alpha, scale). */
