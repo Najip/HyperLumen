@@ -156,6 +156,7 @@ final class NotifHook {
         // A group is one glass card: the notifications inside draw plain glass (no edge of their
         // own, which made stacked lines) and a soft separator at their top.
         GlassLayer g = GlassLayer.of(v);
+        g.text = true;          // a notification is text on glass: the frosted, adaptive kind
         if (cards()) {
             int role = role(v);
             // A closed group is one card: the lines inside it get nothing of their own. An opened

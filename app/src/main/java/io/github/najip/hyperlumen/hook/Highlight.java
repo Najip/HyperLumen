@@ -430,6 +430,9 @@ final class Highlight {
             GlassLayer g = GlassLayer.of(v);
             boolean isPlate = kind == FOLDER && v instanceof ImageView;
             g.alpha = isPlate ? plateOpacity((ImageView) v) : 1f;
+            // Control center: a card with words on it gets the frosted, adaptive glass; a round
+            // button or a slider stays clear. The dock and folders are always clear.
+            g.text = kind == CC && hasText(v);
             if (g.alpha <= 0.01f) {
                 glassDrawn = true;      // faded out with the plate: nothing to draw, and no rim either
             } else {
@@ -493,6 +496,32 @@ final class Highlight {
             } finally {
                 d.setCallback(cb);
             }
+        }
+
+        // Does this piece carry text (looked at again only when its size changes)?
+        private int textW = -1, textH = -1;
+        private boolean textFound;
+
+        private boolean hasText(View v) {
+            if (v.getWidth() != textW || v.getHeight() != textH) {
+                textW = v.getWidth();
+                textH = v.getHeight();
+                textFound = findText(v, 0);
+            }
+            return textFound;
+        }
+
+        private static boolean findText(View v, int depth) {
+            if (v.getVisibility() != View.VISIBLE) return false;
+            if (v instanceof android.widget.TextView) {
+                CharSequence t = ((android.widget.TextView) v).getText();
+                return t != null && t.length() > 0;
+            }
+            if (v instanceof android.view.ViewGroup && depth < 4) {
+                android.view.ViewGroup g = (android.view.ViewGroup) v;
+                for (int i = 0; i < g.getChildCount(); i++) if (findText(g.getChildAt(i), depth + 1)) return true;
+            }
+            return false;
         }
 
         private static boolean bigReported;

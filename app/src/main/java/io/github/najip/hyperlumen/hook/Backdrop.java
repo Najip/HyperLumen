@@ -53,15 +53,24 @@ import java.util.WeakHashMap;
  */
 final class Backdrop {
     static final class Tex {
+        /** Lightly blurred (the Clarity setting): clear glass for buttons, the dock, folders. */
         final BitmapShader shader;
+        /** Heavily blurred (the Frost setting): glass with text on it. The same as shader if that failed. */
+        final BitmapShader frost;
         final float scale;          // texture px per screen px
         final WeakReference<View> root;
         final int width, height;
         final long time = SystemClock.uptimeMillis();
 
-        Tex(Bitmap b, float scale, View root) {
+        Tex(Bitmap b, Bitmap frosted, float scale, View root) {
             this.shader = new BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
             this.shader.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
+            if (frosted != null && frosted != b) {
+                this.frost = new BitmapShader(frosted, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+                this.frost.setFilterMode(BitmapShader.FILTER_MODE_LINEAR);
+            } else {
+                this.frost = this.shader;
+            }
             this.scale = scale;
             this.root = new WeakReference<>(root);
             this.width = b.getWidth();
@@ -156,14 +165,16 @@ final class Backdrop {
         final DisplayMetrics dm = root.getResources().getDisplayMetrics();
         final float frame = Conf.resolution;
         final float blurPx = blurDp() * dm.density * frame;
+        final float frostPx = frostDp() * dm.density * frame;
         worker().post(() -> {
             long t0 = SystemClock.uptimeMillis();
-            Bitmap tex = null;
+            Bitmap tex = null, frosted = null;
             Throwable err = null;
             try {
                 Bitmap shot = screenshot(display, own, frame, names);
                 if (shot != null) {
-                    tex = blurLive(shot, blurPx);
+                    tex = LIVE_CLEAR.run(shot, blurPx);
+                    frosted = LIVE_FROST.run(shot, frostPx);
                     // Troubleshooting only: it copies the picture back from the GPU and writes a
                     // PNG of what's on screen to disk.
                     long nowMs = SystemClock.uptimeMillis();
@@ -174,19 +185,19 @@ final class Backdrop {
                     // The blurred copy is what the glass uses: free the screenshot's buffer now
                     // instead of whenever the garbage collector gets to it (live glass takes
                     // many a second).
-                    if (tex != shot) shot.recycle();
+                    if (tex != shot && frosted != shot) shot.recycle();
                 }
             } catch (Throwable t) {
                 err = t;
             }
-            final Bitmap result = tex;
+            final Bitmap result = tex, resultFrost = frosted;
             final Throwable error = err;
             final long ms = SystemClock.uptimeMillis() - t0;
-            MAIN.post(() -> done(rootRef, result, frame, error, ms));
+            MAIN.post(() -> done(rootRef, result, resultFrost, frame, error, ms));
         });
     }
 
-    private static void done(WeakReference<View> rootRef, Bitmap tex, float frame, Throwable err, long ms) {
+    private static void done(WeakReference<View> rootRef, Bitmap tex, Bitmap frosted, float frame, Throwable err, long ms) {
         inFlight = false;
         View root = rootRef.get();
         if (tex == null) {
@@ -198,7 +209,7 @@ final class Backdrop {
         } else {
             fails = 0;
             if (root != null) {
-                TEX.put(root, new Tex(tex, frame, root));
+                TEX.put(root, new Tex(tex, frosted, frame, root));
                 GlassLayer.backdropChanged(root);
             }
             if (!reported) {
@@ -347,6 +358,15 @@ final class Backdrop {
         return 2f + 20f * (1f - Conf.clarity);
     }
 
+    /**
+     * Blur of the second picture, for glass with text on it (notifications, control center's
+     * cards): iOS's "regular" glass next to its "clear" one. Frost 0 = 6 dp, 100 = 32 dp; never
+     * less than the clear picture's own blur.
+     */
+    private static float frostDp() {
+        return Math.max(blurDp(), 6f + 26f * Conf.frost);
+    }
+
     /** A small window like the island (not a panel covering a good part of the screen). */
     private static boolean small(View root) {
         // The island: always on screen, never refreshed live (it would capture all day).
@@ -412,7 +432,7 @@ final class Backdrop {
 
     private static Context appCtx;
     private static boolean attached;
-    private static float bakedClarity = -1f, bakedResolution = -1f;
+    private static float bakedClarity = -1f, bakedResolution = -1f, bakedFrost = -1f;
 
     /**
      * Once per process, with the application context. lock: also load the lock screen wallpaper
@@ -426,13 +446,15 @@ final class Backdrop {
             attached = true;
             bakedClarity = Conf.clarity;
             bakedResolution = Conf.resolution;
-            // The blur and the size are baked into the pictures: drop them when those two
+            bakedFrost = Conf.frost;
+            // The blur and the size are baked into the pictures: drop them when those
             // settings change. (Any other setting used to drop them too, and the launcher never
             // did, so its glass kept the old blur until it restarted.)
             Conf.onChange(() -> {
-                if (bakedClarity == Conf.clarity && bakedResolution == Conf.resolution) return;
+                if (bakedClarity == Conf.clarity && bakedResolution == Conf.resolution && bakedFrost == Conf.frost) return;
                 bakedClarity = Conf.clarity;
                 bakedResolution = Conf.resolution;
+                bakedFrost = Conf.frost;
                 dropWallpapers();
                 TEX.clear();
                 GlassLayer.backdropChanged(null);
@@ -502,8 +524,9 @@ final class Backdrop {
         final DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
         final float frame = Conf.resolution;
         final float blurPx = blurDp() * dm.density * frame;
+        final float frostPx = frostDp() * dm.density * frame;
         worker().post(() -> {
-            Bitmap tex = null;
+            Bitmap tex = null, frosted = null;
             Throwable err = null;
             try {
                 WallpaperManager wm = WallpaperManager.getInstance(ctx);
@@ -526,6 +549,7 @@ final class Backdrop {
                     d.setBounds((w - dw) / 2, (h - dh) / 2, (w - dw) / 2 + dw, (h - dh) / 2 + dh);
                     d.draw(c);
                     tex = blur(b, blurPx);
+                    frosted = blur(b, frostPx);
                     // WallpaperManager keeps the full-size wallpaper bitmap in this process
                     // after getDrawable; we only need our small copy.
                     try {
@@ -536,7 +560,7 @@ final class Backdrop {
             } catch (Throwable t) {
                 err = t;
             }
-            final Bitmap result = tex;
+            final Bitmap result = tex, resultFrost = frosted;
             final Throwable error = err;
             MAIN.post(() -> {
                 slot.loading = false;
@@ -550,7 +574,7 @@ final class Backdrop {
                     return;
                 }
                 slot.fails = 0;
-                slot.tex = new Tex(result, frame, null);
+                slot.tex = new Tex(result, resultFrost, frame, null);
                 Report.put(slot.name, "ok " + result.getWidth() + "x" + result.getHeight());
                 GlassLayer.backdropChanged(null);
             });
@@ -569,64 +593,75 @@ final class Backdrop {
         return worker;
     }
 
-    // One GPU blur pipeline kept for the screenshots (live glass can ask many times a second;
+    // A GPU blur pipeline kept for the screenshots (live glass can ask many times a second;
     // building one each time was most of the cost). Its output buffers are reused, so each
     // picture's buffer stays held until two newer ones exist: the glass may still be showing it.
-    private static ImageReader liveReader;
-    private static HardwareRenderer liveRenderer;
-    private static RenderNode liveNode;
-    private static final java.util.ArrayDeque<Image> HELD = new java.util.ArrayDeque<>();
+    // One pipeline per picture (clear, frosted). Worker thread only.
+    private static final class Pipe {
+        private final String name;
+        private ImageReader reader;
+        private HardwareRenderer renderer;
+        private RenderNode node;
+        private final java.util.ArrayDeque<Image> held = new java.util.ArrayDeque<>();
 
-    private static Bitmap blurLive(Bitmap src, float radius) {
-        // A light blur on a small picture: the downscale already softens it. Skip the GPU pass.
-        if (radius < 1.2f) return src;
-        try {
-            int w = src.getWidth(), h = src.getHeight();
-            if (liveReader == null || liveReader.getWidth() != w || liveReader.getHeight() != h) {
-                releaseLive();
-                liveReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4,
-                        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
-                liveNode = new RenderNode("HyperLumen-live-blur");
-                liveNode.setPosition(0, 0, w, h);
-                liveRenderer = new HardwareRenderer();
-                liveRenderer.setSurface(liveReader.getSurface());
-                liveRenderer.setContentRoot(liveNode);
-            }
-            liveNode.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
-            RecordingCanvas rc = liveNode.beginRecording();
-            rc.drawBitmap(src, 0f, 0f, null);
-            liveNode.endRecording();
-            liveRenderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
-            liveNode.discardDisplayList();          // it held the source picture until the next one
-            Image img = liveReader.acquireNextImage();
-            if (img == null) return src;
-            HardwareBuffer hb = img.getHardwareBuffer();
-            Bitmap out = hb != null ? Bitmap.wrapHardwareBuffer(hb, ColorSpace.get(ColorSpace.Named.SRGB)) : null;
-            if (hb != null) hb.close();
-            HELD.addLast(img);
-            while (HELD.size() > 3) HELD.removeFirst().close();
-            return out != null ? out : src;
-        } catch (Throwable t) {
-            Report.error("glass blur", t);
-            releaseLive();
-            return src;
+        Pipe(String name) {
+            this.name = name;
         }
-    }
 
-    private static void releaseLive() {
-        while (!HELD.isEmpty()) {
+        Bitmap run(Bitmap src, float radius) {
+            // A light blur on a small picture: the downscale already softens it. Skip the GPU pass.
+            if (radius < 1.2f) return src;
             try {
-                HELD.removeFirst().close();
-            } catch (Throwable ignored) {
+                int w = src.getWidth(), h = src.getHeight();
+                if (reader == null || reader.getWidth() != w || reader.getHeight() != h) {
+                    release();
+                    reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4,
+                            HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT);
+                    node = new RenderNode(name);
+                    node.setPosition(0, 0, w, h);
+                    renderer = new HardwareRenderer();
+                    renderer.setSurface(reader.getSurface());
+                    renderer.setContentRoot(node);
+                }
+                node.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+                RecordingCanvas rc = node.beginRecording();
+                rc.drawBitmap(src, 0f, 0f, null);
+                node.endRecording();
+                renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw();
+                node.discardDisplayList();          // it held the source picture until the next one
+                Image img = reader.acquireNextImage();
+                if (img == null) return src;
+                HardwareBuffer hb = img.getHardwareBuffer();
+                Bitmap out = hb != null ? Bitmap.wrapHardwareBuffer(hb, ColorSpace.get(ColorSpace.Named.SRGB)) : null;
+                if (hb != null) hb.close();
+                held.addLast(img);
+                while (held.size() > 3) held.removeFirst().close();
+                return out != null ? out : src;
+            } catch (Throwable t) {
+                Report.error("glass blur", t);
+                release();
+                return src;
             }
         }
-        if (liveRenderer != null) liveRenderer.destroy();
-        if (liveNode != null) liveNode.discardDisplayList();
-        if (liveReader != null) liveReader.close();
-        liveRenderer = null;
-        liveNode = null;
-        liveReader = null;
+
+        private void release() {
+            while (!held.isEmpty()) {
+                try {
+                    held.removeFirst().close();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (renderer != null) renderer.destroy();
+            if (node != null) node.discardDisplayList();
+            if (reader != null) reader.close();
+            renderer = null;
+            node = null;
+            reader = null;
+        }
     }
+
+    private static final Pipe LIVE_CLEAR = new Pipe("HyperLumen-live-blur");
+    private static final Pipe LIVE_FROST = new Pipe("HyperLumen-live-frost");
 
     /**
      * Blur on the GPU: draw the picture into a RenderNode with a blur RenderEffect and render it

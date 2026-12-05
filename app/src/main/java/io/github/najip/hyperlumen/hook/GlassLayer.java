@@ -60,6 +60,8 @@ final class GlassLayer {
             + "uniform float2 ptilt;\n"        // parallax's own (smoothed, maybe flipped) tilt
             + "uniform float thick;\n"         // 3D strength 0..1: thickness, moving reflection, shade
             + "uniform float dark;\n"          // darkened outline (divider between cards)
+            + "uniform float adapt;\n"         // text glass: > 0 dims bright spots (white text), < 0 lifts dark ones (dark text)
+            + "uniform float3 shad;\n"         // soft shadow under the piece: strength, offset down (px), softness (px)
             + "float2 tcoord(float2 s) { return float2(dot(mx, float3(s, 1.0)), dot(my, float3(s, 1.0))); }\n"
             + "float3 tap(float2 s) { return bd.eval(tcoord(s)).rgb; }\n"
             + "half4 main(float2 xy) {\n"
@@ -70,7 +72,17 @@ final class GlassLayer {
             + "  float2 q = abs(p) - hs + float2(rad);\n"
             + "  float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - rad;\n"
             + "  float inside = 1.0 - smoothstep(-0.75, 0.75, d);\n"
-            + "  if (inside <= 0.0) { return half4(0.0); }\n"
+            // The piece floats: a soft shadow of the same shape, a little lower, shows around its
+            // edge (only where the view has room around the glass; elsewhere it is clipped away).
+            + "  float sa = 0.0;\n"
+            + "  if (shad.x > 0.0 && d > -1.0) {\n"
+            + "    float2 ps = p - float2(0.0, shad.y);\n"
+            + "    float rs = min(ps.y < 0.0 ? radii.x : radii.y, min(hs.x, hs.y));\n"
+            + "    float2 qs = abs(ps) - hs + float2(rs);\n"
+            + "    float ds = length(max(qs, float2(0.0))) + min(max(qs.x, qs.y), 0.0) - rs;\n"
+            + "    sa = shad.x * (1.0 - smoothstep(-shad.z, shad.z, ds));\n"
+            + "  }\n"
+            + "  if (inside <= 0.0) { return half4(0.0, 0.0, 0.0, half(sa)); }\n"
             + "  if (clear > 0.5) { return half4(half3(tap(xy) * inside), half(inside)); }\n"
             // Smooth outward normal: corners blend into the sides across the lens band.
             // Surface direction at the rim: radial round corners (and whole circles), straight
@@ -110,6 +122,15 @@ final class GlassLayer {
             + "  float v = veil * (1.0 - 0.55 * bg);\n"
             + "  col = mix(col, veilc, v);\n"
             + "  col *= 1.0 - 0.14 * smoothstep(0.62, 1.0, bg);\n"
+            // Glass with text on it adapts to what is behind, as iOS's does: under white text
+            // bright spots are dimmed, under dark text dark spots are lifted. Judged from the
+            // piece as a whole and from the spot itself, so one bright icon behind a card
+            // doesn't wash out the word in front of it.
+            + "  if (adapt > 0.0) {\n"
+            + "    col *= 1.0 - adapt * smoothstep(0.25, 0.90, mix(bg, dot(col, w3), 0.6));\n"
+            + "  } else if (adapt < 0.0) {\n"
+            + "    col = mix(col, float3(1.0), -adapt * (1.0 - smoothstep(0.10, 0.65, mix(bg, dot(col, w3), 0.6))));\n"
+            + "  }\n"
             // Light: thin specular edge, opposite glint, a brighter lens band, broad sheen.
             + "  float facing = dot(n, -light);\n"
             // Light on a shiny rim: no hard line. A glow that fades smoothly inward from the edge,
@@ -126,7 +147,10 @@ final class GlassLayer {
             + "  float glint = soft * (0.10 + 0.55 * pow(fa, 2.0)) + wide * 0.30 * pow(fa, 6.0) + soft * 0.22 * pow(fb, 3.0);\n"
             + "  float lensLit = bend * 0.16 * max(facing, 0.0);\n"
             + "  float along = dot(p / max(hs.x, hs.y), -light);\n"
-            + "  col += spec * (glint * 0.85 + lensLit + 0.05 * smoothstep(0.1, 1.0, along));\n"
+            // A crisp bright line right at the edge, all the way round and strongest towards the
+            // light: the thin rim that makes a piece read as glass even over a plain background.
+            + "  float rimLine = (1.0 - smoothstep(0.0, edgew, dd)) * (0.16 + 0.50 * fa + 0.18 * fb);\n"
+            + "  col += spec * (glint * 0.85 + rimLine * 0.55 + lensLit + 0.05 * smoothstep(0.1, 1.0, along));\n"
             + "  col += spec * 0.06 * press;\n"
             // A soft reflection band that glides across the glass with the tilt, and a faint
             // shade along the rim facing away from it: volume.
@@ -149,7 +173,7 @@ final class GlassLayer {
             + "  }\n"
             + "  col *= 1.0 - dark * (1.0 - smoothstep(0.0, edgew * 1.6, -d));\n"
             + "  col = clamp(col, 0.0, 1.0) * inside;\n"
-            + "  return half4(half3(col), half(inside));\n"
+            + "  return half4(half3(col), half(inside + sa * (1.0 - inside)));\n"
             + "}\n";
 
     private static final Map<View, GlassLayer> ALL = new WeakHashMap<>();
@@ -173,6 +197,9 @@ final class GlassLayer {
     private int uGen = -1, uStyle;
     private float uL, uT, uR, uB, uRt, uRb, uK, uDp;
     private boolean uNight;
+    /** Text sits on this glass (a notification, a card): the frosted picture and adaptive tint. */
+    boolean text;
+    private boolean boundFrost, uText;
     /** How solid the glass is drawn, 0..1 (a folder's glass fades with HyperOS's own plate). */
     float alpha = 1f;
     /** 0 = normal glass, 1 = plain (inside a group card: no lens, no lit edge), 2 = divided card. */
@@ -228,9 +255,10 @@ final class GlassLayer {
                 paint.setShader(shader);
                 uGen = -1;
             }
-            if (bound != tex) {
-                shader.setInputShader("bd", tex.shader);
+            if (bound != tex || boundFrost != text) {
+                shader.setInputShader("bd", text ? tex.frost : tex.shader);
                 bound = tex;
+                boundFrost = text;
             }
             if (!mapping(v, tex)) return false;
             System.arraycopy(mv, 0, drawnM, 0, 6);
@@ -267,9 +295,9 @@ final class GlassLayer {
             // of pieces a frame, so these are sent again only when one of those changed.
             int gen = Conf.gen;
             if (uGen != gen || uL != l || uT != t || uR != r || uB != b || uRt != rTop || uRb != rBottom
-                    || uK != k || uDp != dp || uNight != night || uStyle != style) {
+                    || uK != k || uDp != dp || uNight != night || uStyle != style || uText != text) {
                 uGen = gen; uL = l; uT = t; uR = r; uB = b; uRt = rTop; uRb = rBottom;
-                uK = k; uDp = dp; uNight = night; uStyle = style;
+                uK = k; uDp = dp; uNight = night; uStyle = style; uText = text;
                 float minSide = Math.min(r - l, b - t);
                 // Lens edges 0..100: from a thin, gentle rim to a KernelSU-style thick lens (wide
                 // band, strong bend). Scaled down on small pieces so they don't turn inside out.
@@ -299,6 +327,11 @@ final class GlassLayer {
                 shader.setFloatUniform("para", Conf.parallaxOn ? 40f * dp * Conf.parallax : 0f);
                 shader.setFloatUniform("thick", Conf.depth3d);
                 shader.setFloatUniform("dark", style == 2 ? 0.35f : 0f);
+                // Text glass: white text in dark mode, dark text in light mode.
+                shader.setFloatUniform("adapt", !text || Conf.glassTest ? 0f : night ? 0.5f : -0.45f);
+                // No shadow for a piece that is part of a bigger card, or in the test window.
+                boolean shadow = style != 1 && !Conf.glassTest;
+                shader.setFloatUniform("shad", shadow ? (night ? 0.26f : 0.16f) : 0f, 2.5f * dp, 7f * dp);
                 if (style == 1) {
                     // Part of a bigger glass card: same picture, no edge of its own, so it blends in.
                     shader.setFloatUniform("refr", 0f);
@@ -312,7 +345,9 @@ final class GlassLayer {
                 }
             }
             paint.setAlpha(Math.round(255 * Math.max(0f, Math.min(1f, alpha))));
-            c.drawRect(l, t, r, b, paint);
+            // Room for the shadow around the shape (clipped away where the view has none).
+            float room = style != 1 && !Conf.glassTest ? 10f * dp : 0f;
+            c.drawRect(l - room, t - room, r + room, b + room, paint);
             return true;
         } catch (Throwable e) {
             broken = true;
