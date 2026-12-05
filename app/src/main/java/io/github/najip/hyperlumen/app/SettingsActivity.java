@@ -477,6 +477,8 @@ public final class SettingsActivity extends Activity {
         c = card("Material");
         c.addView(when(slider("Clarity", "For buttons, the dock and folders. 0 is frosted like HyperOS, 100 is almost clear. Also fades HyperOS's own tile backgrounds so the glass shows through.",
                 Prefs.GLASS_CLARITY, Prefs.GLASS_CLARITY_DEF, 0, 100, ""), this::glassOn));
+        c.addView(when(toggle("Frost the whole background", "Behind the open shade and control center the screen becomes frosted glass instead of HyperOS's dark dim, like iOS. Reuses the picture the glass already takes.",
+                Prefs.PANEL_FROST, true), this::glassOn));
         c.addView(when(slider("Frost behind text", "How blurred the glass is where words sit on it: notifications and the control center's cards. Buttons, the dock and folders stay as clear as Clarity says.",
                 Prefs.GLASS_FROST, Prefs.GLASS_FROST_DEF, 0, 100, ""), this::glassOn));
         c.addView(when(slider("Lens edges", "How strongly the edges bend what's behind them. 0 is flat glass, 100 a thick lens.",

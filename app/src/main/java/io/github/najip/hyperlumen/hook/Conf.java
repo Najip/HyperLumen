@@ -29,6 +29,7 @@ final class Conf {
     static volatile float speed = 1.1f, bounce = .15f;
     static volatile boolean glass = true, tilt = false, island = true, glassTest = false, glassLive = false, liveMatch = false, notifSeparator = true;
     static volatile float frost = .7f;
+    static volatile boolean panelFrost = true;
     static volatile float clarity = .85f, lens = .5f, resolution = .3f, parallax = .4f, depth3d = .5f, gyroSens = .5f, parallaxSmooth = .3f;
     static volatile boolean gyroGravity = false, parallaxOn = true, parallaxFlip = false;
     static volatile int liveFps = 5;
@@ -90,6 +91,7 @@ final class Conf {
             clarity = clamp(p.getInt(Prefs.GLASS_CLARITY, Prefs.GLASS_CLARITY_DEF), 0, 100) / 100f;
             lens = clamp(p.getInt(Prefs.GLASS_LENS, Prefs.GLASS_LENS_DEF), 0, 100) / 100f;
             frost = clamp(p.getInt(Prefs.GLASS_FROST, Prefs.GLASS_FROST_DEF), 0, 100) / 100f;
+            panelFrost = p.getBoolean(Prefs.PANEL_FROST, true);
             tilt = p.getBoolean(Prefs.GLASS_TILT, false);
             island = p.getBoolean(Prefs.ISLAND_ON, true);
             notifSeparator = p.getBoolean(Prefs.NOTIF_SEPARATOR, true);

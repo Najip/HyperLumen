@@ -486,7 +486,7 @@ final class Backdrop {
     }
 
     /** On the lock screen? Asked at most 4 times a second (it's a call into the system). */
-    private static boolean onKeyguard(View host) {
+    static boolean onKeyguard(View host) {
         long now = SystemClock.uptimeMillis();
         if (now - keyguardChecked > 250) {
             keyguardChecked = now;

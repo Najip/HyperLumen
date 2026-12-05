@@ -41,6 +41,7 @@ public class Entry extends XposedModule {
                 Report.proc = "systemui";
                 common(ai);
                 safe("notifications", () -> NotifHook.install(cl, ai));
+                safe("panel frost", () -> PanelFrost.install(cl));
                 safe("control center blend", CcHook::installFramework);
                 safe("plugin watcher", CcHook::watchPluginLoader);
                 safe("island", IslandHook::install);

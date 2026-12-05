@@ -34,6 +34,7 @@ public final class Prefs {
     public static final String GLASS_CLARITY = "glass_clarity";    // 0 = frosted, 100 = clear
     public static final int GLASS_CLARITY_DEF = 85;
     public static final String GLASS_FROST = "glass_frost";        // blur where text sits on glass, 0-100
+    public static final String PANEL_FROST = "panel_frost";        // frosted background behind the open shade / CC
     public static final int GLASS_FROST_DEF = 70;
     public static final String GLASS_LENS = "glass_lens";          // edge refraction 0-100
     public static final int GLASS_LENS_DEF = 50;
