@@ -173,14 +173,15 @@ final class NotifHook {
             // group's own card disappears: its notifications are the cards now.
             if (role == CHILD_CLOSED || role == GROUP_OPEN) return;
             if (role == CHILD_OPEN) {
-                // Its own card: full glass with a lit edge, the same corners as a single
-                // notification, and a little air above and below so the cards read as separate.
-                float gap = 3.5f * dp;
+                // Its own card, like one notification. The edge is softer than a single card's
+                // and the air wider: stacked tightly, full-strength rims read as a bright line
+                // between rows - the "ugly separator" this mode exists to remove.
+                float gap = 5.5f * dp;
                 float ct = top + gap, cb = bottom - gap;
                 if (cb - ct < 24 * dp) return;
                 float cr = Math.min(cardRadius > 0f ? cardRadius : 20 * dp, (cb - ct) / 2f);
                 g.style = 0;
-                if (g.draw(v, c, 0, ct, w, cb, cr, cr, k)) return;
+                if (g.draw(v, c, 0, ct, w, cb, cr, cr, k * 0.6f)) return;
                 float childSheen = tier >= 1 ? k * (tier >= 2 ? 0.8f : 0.5f) : 0f;
                 rim.draw(c, 0, ct, w, cb, cr, cr, Conf.strokeWidth * dp, Tilt.angle(Conf.angle),
                         k, childSheen, 0f, 0f, 0f, tier >= 1);
