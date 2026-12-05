@@ -144,6 +144,33 @@ final class HomeHook {
             }
         }
         Report.put("home.folder_panel", how.length() > 0 ? "watching " + how.toString().trim() : "folder layer not found");
+
+        // The closing animation starts in Launcher.closeFolder (HyperCeiler hooks it there too).
+        // Launcher's method list can't be read on this ROM (it names classes the ROM doesn't
+        // ship), so each overload is looked up by its exact signature.
+        Class<?> launcher = X.cls(LAUNCHER, cl);
+        final Method getCling = launcher != null ? X.method(launcher, "getFolderCling") : null;
+        if (launcher != null && getCling != null) {
+            X.Hook closing = new X.Hook() {
+                @Override
+                public void before(X.Call c) throws Throwable {
+                    Object root = getCling.invoke(c.self);
+                    if (!(root instanceof View)) return;
+                    View fv = byClassName((View) root, "FolderView", 0);
+                    if (fv != null) Highlight.panelClosing(fv);
+                }
+            };
+            int hooked = 0;
+            Method[] closers = {
+                    X.method(launcher, "closeFolder", boolean.class),
+                    X.method(launcher, "closeFolder"),
+                    X.method(launcher, "closeFolder", boolean.class, boolean.class, boolean.class, boolean.class),
+            };
+            for (Method m : closers) {
+                if (m != null && X.hook(m, closing)) hooked++;
+            }
+            Report.put("home.folder_close", hooked > 0 ? "Launcher.closeFolder x" + hooked : "closeFolder not found");
+        }
     }
 
     private static boolean treeReported;
