@@ -272,6 +272,15 @@ final class NotifHook {
         // arrives marked as a user action), anything else asking to expand is refused and its
         // caller written to Diagnostics (notif.expand_path), so the exact door can be closed
         // (or a tap path let through) by name in the next build.
+        // The tap on this ROM: row.toggleExpansionState (from the row's own click listener), which
+        // calls the manager's setGroupExpanded directly - notif.expand_path showed it. Anything
+        // that starts there is the user.
+        X.hookAllUp(row, "toggleExpansionState", new X.Hook() {
+            @Override
+            public void before(X.Call c) {
+                userToggle = android.os.SystemClock.uptimeMillis();
+            }
+        });
         int doors = 0;
         for (String name : new String[]{
                 "com.android.systemui.statusbar.notification.collection.render.GroupExpansionManagerImpl",
