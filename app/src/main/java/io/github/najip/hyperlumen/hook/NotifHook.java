@@ -265,7 +265,58 @@ final class NotifHook {
                 }
             }
         });
-        Report.put("notif.collapse", n > 0 ? "on" : "setSystemExpanded not found");
+        // Blocking setSystemExpanded was not enough on HyperOS 3: groups still opened by
+        // themselves, so the expanding happens in the group expansion manager. There, everything
+        // that is not the user's tap is turned away: a tap goes through toggleGroupExpansion (or
+        // arrives marked as a user action), anything else asking to expand is refused and its
+        // caller written to Diagnostics (notif.expand_path), so the exact door can be closed
+        // (or a tap path let through) by name in the next build.
+        int doors = 0;
+        for (String name : new String[]{
+                "com.android.systemui.statusbar.notification.collection.render.GroupExpansionManagerImpl",
+                "com.android.systemui.statusbar.phone.NotificationGroupManagerLegacy",
+                "com.android.systemui.statusbar.notification.NotificationGroupManagerLegacy"}) {
+            Class<?> mgr = X.cls(name, cl);
+            if (mgr == null) continue;
+            X.hookAll(mgr, "toggleGroupExpansion", new X.Hook() {
+                @Override
+                public void before(X.Call c) {
+                    userToggle = android.os.SystemClock.uptimeMillis();
+                }
+            });
+            doors += X.hookAll(mgr, "setGroupExpanded", new X.Hook() {
+                @Override
+                public void before(X.Call c) {
+                    if (!cards()) return;
+                    // Only "expand" is filtered; collapsing is always fine.
+                    int at = c.args.length - 1;
+                    if (at < 0 || !(c.args[at] instanceof Boolean) || !(Boolean) c.args[at]) return;
+                    if (android.os.SystemClock.uptimeMillis() - userToggle < 500) return;   // a tap
+                    expandPath();
+                    c.setResult(null);
+                }
+            });
+        }
+        Report.put("notif.collapse", (n > 0 ? "row on" : "row off") + ", manager doors " + doors);
+    }
+
+    private static volatile long userToggle = -10_000;
+    private static boolean pathReported;
+
+    /** Diagnostics, once: who tried to expand a group without a tap. */
+    private static void expandPath() {
+        if (pathReported) return;
+        pathReported = true;
+        StringBuilder b = new StringBuilder();
+        StackTraceElement[] st = Thread.currentThread().getStackTrace();
+        for (StackTraceElement e : st) {
+            String cn = e.getClassName();
+            if (cn.contains("hyperlumen") || cn.startsWith("java.lang") || cn.startsWith("de.robv")
+                    || cn.startsWith("LSPHooker") || cn.contains("lsposed")) continue;
+            b.append(cn.substring(cn.lastIndexOf('.') + 1)).append('.').append(e.getMethodName()).append("; ");
+            if (b.length() > 320) break;
+        }
+        Report.put("notif.expand_path", b.toString());
     }
 
     /** Is this row a group's top (summary with children)? The same two ways as role(). */

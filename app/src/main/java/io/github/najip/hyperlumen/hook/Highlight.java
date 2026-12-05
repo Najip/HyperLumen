@@ -429,7 +429,23 @@ final class Highlight {
             float sx = v.getScrollX(), sy = v.getScrollY();
             GlassLayer g = GlassLayer.of(v);
             boolean isPlate = kind == FOLDER && v instanceof ImageView;
-            g.alpha = isPlate ? plateOpacity((ImageView) v) : kind == PANEL ? panelAlpha : 1f;
+            float a = 1f;
+            if (isPlate) {
+                a = plateOpacity((ImageView) v);
+            } else if (kind == PANEL) {
+                long now = android.os.SystemClock.uptimeMillis();
+                boolean shown = v.isShown();
+                if (shown && !panelWasShown) panelOpenAt = now;     // the folder was just opened
+                panelWasShown = shown;
+                float bloom = Math.min(1f, (now - panelOpenAt) / 240f);
+                bloom = 1f - (1f - bloom) * (1f - bloom);
+                if (bloom < 1f) {
+                    box.inset(box.width() * 0.07f * (1f - bloom), box.height() * 0.07f * (1f - bloom));
+                    v.postInvalidateOnAnimation();
+                }
+                a = panelAlpha * (0.2f + 0.8f * bloom);
+            }
+            g.alpha = a;
             // Control center: a card with words on it gets the frosted, adaptive glass; a round
             // button or a slider stays clear. The dock and folders are always clear.
             g.text = kind == CC && hasText(v);
@@ -552,6 +568,11 @@ final class Highlight {
         private int iconCount;
         /** PANEL: how visible the icons it wraps are right now (they fade in as a folder opens). */
         private float panelAlpha = 1f;
+        // PANEL: our own open animation. HyperOS 3 shows a folder almost at once, so a panel
+        // that only follows it pops; ours blooms in over 240 ms from slightly smaller and
+        // transparent. Closing is covered by panelAlpha: the panel leaves with the icons.
+        private long panelOpenAt;
+        private boolean panelWasShown;
 
         /**
          * box = the shape around host's icons. pictures: measure the icon pictures only (dock);
