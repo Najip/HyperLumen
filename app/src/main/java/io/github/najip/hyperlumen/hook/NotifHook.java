@@ -215,12 +215,16 @@ final class NotifHook {
 
     // ------------------------------------------------------------------ groups as separate cards
     //
-    // What a background view is, asked from its row (ExpandableNotificationRow's own methods,
-    // found once per row class). UNKNOWN when this ROM's row doesn't have them: then groups are
-    // drawn as one card, as before.
+    // What a background view is: a single notification, one inside a group (closed or opened),
+    // or an opened group's own card. HyperOS 3 on Android 16 doesn't have all of AOSP's row
+    // methods, so each of the three questions has two ways to be answered:
+    //   inside a group?   row.isChildInGroup(), else: an ancestor is a NotificationChildrenContainer
+    //   a group itself?   row.isSummaryWithChildren(), else: row's field mIsSummaryWithChildren
+    //   opened?           row.isGroupExpanded(), else: the children container's field mChildrenExpanded
+    // UNKNOWN when one of them can't be answered on this ROM: then groups are drawn as one card.
     private static final int UNKNOWN = -1, SINGLE = 0, CHILD_CLOSED = 1, CHILD_OPEN = 2, GROUP_OPEN = 3;
-    private static final Map<Class<?>, java.lang.reflect.Method[]> ROW_API = new java.util.HashMap<>();
-    private static final java.lang.reflect.Method[] NO_API = new java.lang.reflect.Method[0];
+    private static final Map<Class<?>, Object[]> ROW_API = new java.util.HashMap<>();
+    private static final Map<Class<?>, Field> OPEN_FIELD = new java.util.HashMap<>();
     private static float cardRadius;
     private static boolean apiReported;
 
@@ -230,34 +234,108 @@ final class NotifHook {
     }
 
     private static int role(View bg) {
-        Object row = bg.getParent();
-        if (!(row instanceof View)) return UNKNOWN;
-        java.lang.reflect.Method[] api = ROW_API.get(row.getClass());
+        Object parent = bg.getParent();
+        if (!(parent instanceof View)) return UNKNOWN;
+        View row = (View) parent;
+        Class<?> k = row.getClass();
+        Object[] api = ROW_API.get(k);
         if (api == null) {
-            java.lang.reflect.Method child = X.method(row.getClass(), "isChildInGroup");
-            java.lang.reflect.Method summary = X.method(row.getClass(), "isSummaryWithChildren");
-            java.lang.reflect.Method open = X.method(row.getClass(), "isGroupExpanded");
-            api = child != null && summary != null && open != null
-                    ? new java.lang.reflect.Method[]{child, summary, open} : NO_API;
-            ROW_API.put(row.getClass(), api);
-            if (!apiReported || api != NO_API) {
-                apiReported = true;
-                Report.put("notif.group_api", api != NO_API ? "ok (" + row.getClass().getSimpleName() + ")"
-                        : "not on " + row.getClass().getName() + ": groups stay one card");
-            }
+            // [0] isChildInGroup, [1] isSummaryWithChildren, [2] isGroupExpanded (methods, may be null),
+            // [3] mIsSummaryWithChildren, [4] mChildrenContainer (fields, may be null)
+            api = new Object[]{X.method(k, "isChildInGroup"), X.method(k, "isSummaryWithChildren"),
+                    X.method(k, "isGroupExpanded"), X.field(k, "mIsSummaryWithChildren"), X.field(k, "mChildrenContainer")};
+            ROW_API.put(k, api);
         }
-        if (api == NO_API) return UNKNOWN;
         try {
-            boolean child = Boolean.TRUE.equals(api[0].invoke(row));
-            boolean summary = Boolean.TRUE.equals(api[1].invoke(row));
-            if (!child && !summary) return SINGLE;
-            boolean open = Boolean.TRUE.equals(api[2].invoke(row));
+            View container = childrenContainerAbove(row);
+            boolean child = container != null
+                    || (api[0] != null && Boolean.TRUE.equals(((java.lang.reflect.Method) api[0]).invoke(row)));
+            Boolean summary = null;
+            if (!child) {
+                if (api[1] != null) summary = Boolean.TRUE.equals(((java.lang.reflect.Method) api[1]).invoke(row));
+                else if (api[3] != null) summary = ((Field) api[3]).getBoolean(row);
+                if (summary == null) {
+                    report(k, "can't tell a group from a single notification");
+                    return UNKNOWN;
+                }
+                if (!summary) return SINGLE;
+                if (api[4] != null) {
+                    Object cc = ((Field) api[4]).get(row);
+                    if (cc instanceof View) container = (View) cc;
+                }
+            }
+            Boolean open = null;
+            if (api[2] != null) open = Boolean.TRUE.equals(((java.lang.reflect.Method) api[2]).invoke(row));
+            else if (container != null) open = childrenExpanded(container);
+            if (open == null) {
+                report(k, "can't tell whether a group is opened");
+                return UNKNOWN;
+            }
+            report(k, "ok");
             if (child) return open ? CHILD_OPEN : CHILD_CLOSED;
             return open ? GROUP_OPEN : SINGLE;
         } catch (Throwable t) {
             Report.error("notif group state", t);
             return UNKNOWN;
         }
+    }
+
+    /** The NotificationChildrenContainer a row sits in (a notification inside a group), or null. */
+    private static View childrenContainerAbove(View row) {
+        int depth = 0;
+        for (Object o = row.getParent(); o instanceof View && depth < 4; o = ((View) o).getParent(), depth++) {
+            if (isChildrenContainer(o.getClass())) return (View) o;
+        }
+        return null;
+    }
+
+    /** The children container's own "opened" flag, or null when this ROM's class has none. */
+    private static Boolean childrenExpanded(View container) throws IllegalAccessException {
+        Class<?> k = container.getClass();
+        Field f = OPEN_FIELD.get(k);
+        if (f == null && !OPEN_FIELD.containsKey(k)) {
+            f = X.field(k, "mChildrenExpanded");
+            if (f != null && f.getType() != boolean.class) f = null;
+            OPEN_FIELD.put(k, f);
+        }
+        return f != null ? (Boolean) f.getBoolean(container) : null;
+    }
+
+    private static boolean okReported;
+
+    private static void report(Class<?> row, String what) {
+        boolean ok = "ok".equals(what);
+        if (ok ? okReported : apiReported) return;      // called on every draw: say it once
+        if (ok) okReported = true;
+        apiReported = true;
+        Report.put("notif.group_api", what + " (" + row.getSimpleName() + ")");
+        if ("ok".equals(what)) return;
+        // What this ROM's row does have, so the right name can be added.
+        try {
+            StringBuilder b = new StringBuilder();
+            for (Class<?> c = row; c != null && c != View.class && b.length() < 360; c = c.getSuperclass()) {
+                for (Field f : c.getDeclaredFields()) {
+                    String n = f.getName();
+                    if (f.getType() == boolean.class && (n.contains("Group") || n.contains("Summary")
+                            || n.contains("Expand") || n.contains("Child"))) b.append(n).append(' ');
+                }
+            }
+            Report.put("notif.group_fields", b.toString());
+        } catch (Throwable t) {
+            Report.put("notif.group_fields", String.valueOf(t));
+        }
+    }
+
+    private static boolean isChildrenContainer(Class<?> k) {
+        Boolean is = GROUP_CLASS.get(k);
+        if (is == null) {
+            is = false;
+            for (Class<?> c = k; c != null && !is; c = c.getSuperclass()) {
+                is = c.getName().endsWith("NotificationChildrenContainer");
+            }
+            GROUP_CLASS.put(k, is);
+        }
+        return is;
     }
 
     private static final Map<Class<?>, Boolean> GROUP_CLASS = new java.util.HashMap<>();
@@ -273,13 +351,7 @@ final class NotifHook {
     private static boolean inGroup(View bg) {
         int depth = 0;
         for (Object o = bg.getParent(); o instanceof View && depth < 8; o = ((View) o).getParent(), depth++) {
-            Class<?> k = o.getClass();
-            Boolean is = GROUP_CLASS.get(k);
-            if (is == null) {
-                is = k.getName().endsWith("NotificationChildrenContainer");
-                GROUP_CLASS.put(k, is);
-            }
-            if (is) return true;
+            if (isChildrenContainer(o.getClass())) return true;
         }
         return false;
     }
