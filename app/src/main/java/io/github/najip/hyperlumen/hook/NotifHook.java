@@ -159,6 +159,14 @@ final class NotifHook {
         g.text = true;          // a notification is text on glass: the frosted, adaptive kind
         if (cards()) {
             int role = role(v);
+            // Diagnostics: what the shade is made of. "closed group card" staying 0 while groups
+            // are on screen means this ROM keeps groups expanded, so the stack never has a turn.
+            ROLES[role + 1]++;
+            if (++roleDraws % 25 == 0) {
+                Report.put("notif.roles", "unknown " + ROLES[0] + ", single " + ROLES[1] + ", in closed group "
+                        + ROLES[2] + ", in open group " + ROLES[3] + ", open group card " + ROLES[4]
+                        + ", closed group card " + ROLES[5]);
+            }
             // A closed group is one card: the lines inside it get nothing of their own. An opened
             // group's own card disappears: its notifications are the cards now.
             if (role == CHILD_CLOSED || role == GROUP_OPEN) return;
@@ -229,6 +237,8 @@ final class NotifHook {
     private static final Map<Class<?>, Field> OPEN_FIELD = new java.util.HashMap<>();
     private static float cardRadius;
     private static boolean apiReported;
+    private static final int[] ROLES = new int[6];
+    private static int roleDraws;
 
     /**
      * A closed group as a stack, like iOS: the group's card with the bottom edges of two more
