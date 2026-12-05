@@ -60,8 +60,9 @@ final class Highlight {
     /** The folder this panel sits in is closing: shrink and fade the panel out. */
     static void panelClosing(View v) {
         Spec s = TRACKED.get(v);
-        if (s != null && s.panelCloseAt == 0) {
-            s.panelCloseAt = android.os.SystemClock.uptimeMillis();
+        RimDrawable o = s != null ? s.overlay : null;       // the panel animation lives there
+        if (o != null && o.panelCloseAt == 0) {
+            o.panelCloseAt = android.os.SystemClock.uptimeMillis();
             v.invalidate();
         }
     }
