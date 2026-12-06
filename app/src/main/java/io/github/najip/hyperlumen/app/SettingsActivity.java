@@ -561,12 +561,33 @@ public final class SettingsActivity extends Activity {
     }
 
     private void systemPage() {
+        // HyperLumen's code is loaded into each app when that app starts, so after an update a
+        // part keeps running the old code until it is restarted. One button restarts every
+        // ticked one together, so none is forgotten (a forgotten launcher means folder glass
+        // and dock changes only appear "after a reboot").
         LinearLayout c = card("Restart");
-        c.addView(note("Most changes apply live. After first enabling the module, or if something looks stuck, restart the part it lives in. Needs root."));
+        c.addView(note("Sliders apply live, but a new build only loads when the app it hooks restarts. Restart all ticked apps after an update, or when something looks stuck. Needs root."));
+        final SharedPreferences ui = getSharedPreferences("ui", MODE_PRIVATE);
+        c.addView(toggleRaw("System UI", "Notifications, control center, lock screen, island.",
+                ui.getBoolean("restart_sysui", true), on -> ui.edit().putBoolean("restart_sysui", on).apply()));
+        c.addView(toggleRaw("Launcher", "Folders, dock, app open and close.",
+                ui.getBoolean("restart_home", true), on -> ui.edit().putBoolean("restart_home", on).apply()));
         LinearLayout row = buttonRow();
-        row.addView(button("Restart System UI", false, v -> root("killall com.android.systemui || pkill -f com.android.systemui")), weight());
-        row.addView(gap());
-        row.addView(button("Restart launcher", false, v -> root("am force-stop com.miui.home")), weight());
+        row.addView(button("Restart ticked apps", true, v -> {
+            boolean sys = ui.getBoolean("restart_sysui", true);
+            boolean home = ui.getBoolean("restart_home", true);
+            if (!sys && !home) {
+                toast("Nothing ticked");
+                return;
+            }
+            StringBuilder cmd = new StringBuilder();
+            if (sys) cmd.append("killall com.android.systemui || pkill -f com.android.systemui");
+            if (home) {
+                if (cmd.length() > 0) cmd.append("; ");
+                cmd.append("am force-stop com.miui.home");
+            }
+            root(cmd.toString());
+        }), weight());
         c.addView(row);
 
         updatesCard();
@@ -702,6 +723,11 @@ public final class SettingsActivity extends Activity {
 
     /** A row with a title, an optional explanation and an on/off switch. The whole row is the target. */
     private View toggle(String title, String desc, final String key, boolean def) {
+        return toggleRaw(title, desc, b(key, def), on -> putBool(key, on));
+    }
+
+    /** The same row, with the state kept wherever the caller wants (e.g. this app's own file). */
+    private View toggleRaw(String title, String desc, boolean initial, final java.util.function.Consumer<Boolean> onChange) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -720,14 +746,14 @@ public final class SettingsActivity extends Activity {
         tl.rightMargin = px(14);
         row.addView(texts, tl);
         final ToggleView sw = new ToggleView(this, cAccent, cOnAccent, cTrack, dark ? 0xFFE6E6E6 : 0xFFFFFFFF);
-        sw.set(b(key, def), false);
+        sw.set(initial, false);
         row.addView(sw, new LinearLayout.LayoutParams(px(50), px(30)));
         row.setFocusable(true);
         row.setStateDescription(sw.checked ? "On" : "Off");
         row.setOnClickListener(v -> {
             sw.set(!sw.checked, true);
             row.setStateDescription(sw.checked ? "On" : "Off");
-            putBool(key, sw.checked);
+            onChange.accept(sw.checked);
         });
         return row;
     }
