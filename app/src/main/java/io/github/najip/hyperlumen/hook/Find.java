@@ -139,6 +139,91 @@ final class Find {
         return out;
     }
 
+    /**
+     * The methods named name declared on owner, found by DexKit, for a class whose method list
+     * can't be read with reflection (listing it resolves classes the ROM doesn't ship). Cached
+     * as parameter type names, so later starts resolve them with exact lookups, no DexKit.
+     */
+    static synchronized List<Method> methods(ClassLoader cl, String apk, Class<?> owner, String name, String key) {
+        List<Method> out = new ArrayList<>();
+        if (apk == null || owner == null) return out;
+        String ck = "n." + key + "@" + stamp(apk);
+        String hit = CACHE.getProperty(ck);
+        try {
+            if (hit != null) {
+                for (String line : hit.split("\n")) {
+                    if (line.isEmpty()) continue;
+                    Method m = bySignature(cl, owner, name, line);
+                    if (m != null) out.add(m);
+                }
+                return out;
+            }
+            DexKitBridge b = bridge(apk);
+            if (b == null) return out;
+            MethodDataList r = b.findMethod(FindMethod.create()
+                    .matcher(MethodMatcher.create().declaredClass(owner.getName()).name(name)));
+            StringBuilder sb = new StringBuilder();
+            for (MethodData d : r) {
+                try {
+                    out.add(d.getMethodInstance(cl));
+                    StringBuilder line = new StringBuilder();
+                    for (String t : d.getParamTypeNames()) {
+                        if (line.length() > 0) line.append(',');
+                        line.append(t);
+                    }
+                    sb.append(line).append('\n');
+                } catch (Throwable one) {
+                    // One overload that can't be loaded must not lose the rest (or the cache).
+                }
+            }
+            CACHE.setProperty(ck, sb.length() > 0 ? sb.toString() : "-\n");
+            save();
+        } catch (Throwable t) {
+            Report.error("methods " + key, t);
+        }
+        return out;
+    }
+
+    /** owner.name(types), types given as a comma list of class names ("-" = none found before). */
+    private static Method bySignature(ClassLoader cl, Class<?> owner, String name, String csv) {
+        if (csv.equals("-")) return null;
+        try {
+            String[] names = csv.isEmpty() ? new String[0] : csv.split(",");
+            Class<?>[] types = new Class<?>[names.length];
+            for (int i = 0; i < names.length; i++) {
+                types[i] = typeOf(names[i].trim(), cl);
+                if (types[i] == null) return null;
+            }
+            for (Class<?> k = owner; k != null; k = k.getSuperclass()) {
+                try {
+                    return k.getDeclaredMethod(name, types);
+                } catch (NoSuchMethodException ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static Class<?> typeOf(String n, ClassLoader cl) {
+        switch (n) {
+            case "boolean": return boolean.class;
+            case "int": return int.class;
+            case "long": return long.class;
+            case "float": return float.class;
+            case "double": return double.class;
+            case "byte": return byte.class;
+            case "short": return short.class;
+            case "char": return char.class;
+            default:
+                if (n.endsWith("[]")) {
+                    Class<?> base = typeOf(n.substring(0, n.length() - 2), cl);
+                    return base == null ? null : java.lang.reflect.Array.newInstance(base, 0).getClass();
+                }
+                return X.cls(n, cl);
+        }
+    }
+
     /** Close DexKit once a process is done installing hooks (it holds the parsed dex in memory). */
     static synchronized void closeAll() {
         for (DexKitBridge b : BRIDGES.values()) {

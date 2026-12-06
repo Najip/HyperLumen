@@ -23,7 +23,7 @@ final class HomeHook {
         String apk = ai != null ? ai.sourceDir : null;
         folders(cl, apk);
         dock(cl);
-        launcher(cl);
+        launcher(cl, apk);
     }
 
     private static void folders(ClassLoader cl, String apk) {
@@ -109,7 +109,7 @@ final class HomeHook {
      * popping in - the first try drew on the whole layer and did exactly that. Its shape wraps
      * the icon views (Highlight.PANEL), so it grows with the folder's contents.
      */
-    private static void launcher(ClassLoader cl) {
+    private static void launcher(ClassLoader cl, String apk) {
         StringBuilder how = new StringBuilder();
         for (String n : new String[]{"com.miui.home.folder.FolderCling", "com.miui.home.launcher.FolderCling"}) {
             final Class<?> cling = X.cls(n, cl);
@@ -175,11 +175,19 @@ final class HomeHook {
                 if (fv != null) Highlight.panelOpening(fv);
             }
         };
-        Class<?> info = X.cls("com.miui.home.launcher.FolderInfo", cl);
-        int opens = info != null ? hookNamed(launcher, "openFolder", opening, new Class<?>[][]{{info, View.class},
-                {info}, {info, View.class, boolean.class}}) : 0;
-        opens += hookNamed(launcher, "openFolder", opening, new Class<?>[][]{{View.class}, {}});
-        Report.put("home.folder_open", opens > 0 ? "Launcher.openFolder x" + opens : "openFolder not found");
+        // Its parameter class (FolderInfo) has moved between launcher versions, so the overloads
+        // are found by name with DexKit once, then cached by their real parameter types.
+        int opens = 0;
+        StringBuilder sigs = new StringBuilder();
+        for (Method m : Find.methods(cl, apk, launcher, "openFolder", "home.openFolder")) {
+            if (!X.hook(m, opening)) continue;
+            opens++;
+            sigs.append('(');
+            for (Class<?> t : m.getParameterTypes()) sigs.append(t.getSimpleName()).append(',');
+            sigs.append(") ");
+        }
+        Report.put("home.folder_open", opens > 0 ? "Launcher.openFolder x" + opens + " " + sigs.toString().trim()
+                : "openFolder not found");
     }
 
     private static boolean treeReported;
