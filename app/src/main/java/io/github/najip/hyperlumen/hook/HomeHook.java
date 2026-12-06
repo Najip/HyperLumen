@@ -158,22 +158,28 @@ final class HomeHook {
         X.Hook closing = new X.Hook() {
             @Override
             public void before(X.Call c) {
-                View root = lastCling != null ? lastCling.get() : null;
-                if (root == null) return;
-                View fv = byClassName(root, "FolderView", 0);
+                View fv = panelView();
                 if (fv != null) Highlight.panelClosing(fv);
             }
         };
-        int hooked = 0;
-        for (Class<?>[] args : new Class<?>[][]{{boolean.class}, {}, {boolean.class, boolean.class},
-                {boolean.class, boolean.class, boolean.class, boolean.class}}) {
-            Method m = null;
-            for (Class<?> k = launcher; k != null && m == null && !k.getName().startsWith("android."); k = k.getSuperclass()) {
-                m = X.method(k, "closeFolder", args);
-            }
-            if (m != null && X.hook(m, closing)) hooked++;
-        }
+        int hooked = hookNamed(launcher, "closeFolder", closing, new Class<?>[][]{{boolean.class}, {},
+                {boolean.class, boolean.class}, {boolean.class, boolean.class, boolean.class, boolean.class}});
         Report.put("home.folder_close", hooked > 0 ? "Launcher.closeFolder x" + hooked : "closeFolder not found");
+
+        // And the opening, so the panel's bloom starts with the icons' flight, not after it
+        // (started at the grid's first draw, it arrived ~300 ms behind them).
+        X.Hook opening = new X.Hook() {
+            @Override
+            public void before(X.Call c) {
+                View fv = panelView();
+                if (fv != null) Highlight.panelOpening(fv);
+            }
+        };
+        Class<?> info = X.cls("com.miui.home.launcher.FolderInfo", cl);
+        int opens = info != null ? hookNamed(launcher, "openFolder", opening, new Class<?>[][]{{info, View.class},
+                {info}, {info, View.class, boolean.class}}) : 0;
+        opens += hookNamed(launcher, "openFolder", opening, new Class<?>[][]{{View.class}, {}});
+        Report.put("home.folder_open", opens > 0 ? "Launcher.openFolder x" + opens : "openFolder not found");
     }
 
     private static boolean treeReported;
@@ -217,6 +223,25 @@ final class HomeHook {
         } catch (Throwable t) {
             Report.error("folder panel", t);
         }
+    }
+
+    /** The FolderView of the folder layer last seen, or null. */
+    private static View panelView() {
+        View root = lastCling != null ? lastCling.get() : null;
+        return root != null ? byClassName(root, "FolderView", 0) : null;
+    }
+
+    /** Hook every given overload of name on c (or a superclass); exact lookups, no method listing. */
+    private static int hookNamed(Class<?> c, String name, X.Hook h, Class<?>[][] signatures) {
+        int hooked = 0;
+        for (Class<?>[] args : signatures) {
+            Method m = null;
+            for (Class<?> k = c; k != null && m == null && !k.getName().startsWith("android."); k = k.getSuperclass()) {
+                m = X.method(k, name, args);
+            }
+            if (m != null && X.hook(m, h)) hooked++;
+        }
+        return hooked;
     }
 
     /** The first view under v whose class (or a superclass) is named like simple, a few levels deep. */

@@ -57,6 +57,18 @@ final class Highlight {
         s.apply();
     }
 
+    /** The folder this panel sits in started opening: the bloom runs from this very moment. */
+    static void panelOpening(View v) {
+        Spec s = TRACKED.get(v);
+        RimDrawable o = s != null ? s.overlay : null;
+        if (o != null) {
+            o.panelOpenAt = android.os.SystemClock.uptimeMillis();
+            o.panelCloseAt = 0;
+            o.panelLastDraw = o.panelOpenAt;    // the gap check must not restart the bloom late
+            v.invalidate();
+        }
+    }
+
     /** The folder this panel sits in is closing: shrink and fade the panel out. */
     static void panelClosing(View v) {
         Spec s = TRACKED.get(v);
@@ -447,14 +459,17 @@ final class Highlight {
                 // A fresh open = the panel starts drawing again after a pause. (Watching the
                 // layer's visibility missed reopens: this launcher keeps the folder layer
                 // attached and visible between folders, so only the very first open bloomed.)
-                if (now - panelLastDraw > 300) {
+                // Usually panelOpening was already told the exact start (Launcher.openFolder,
+                // a moment before the first draw): keep that earlier start, so the bloom runs
+                // while the icons fly in instead of starting late and dragging behind them.
+                if (now - panelLastDraw > 300 && now - panelOpenAt > 500) {
                     panelOpenAt = now;
                     panelCloseAt = 0;
                 }
                 panelLastDraw = now;
                 if (panelCloseAt > 0) {
                     // The folder is closing: shrink and fade, roughly with the flying icons.
-                    float out = Math.min(1f, (now - panelCloseAt) / 180f);
+                    float out = Math.min(1f, (now - panelCloseAt) / 240f);
                     out = 1f - (1f - out) * (1f - out);
                     box.inset(box.width() * 0.30f * out, box.height() * 0.30f * out);
                     a = panelAlpha * (1f - out);
@@ -597,9 +612,9 @@ final class Highlight {
         // the grid snaps in and out - so a panel can only move by animating itself: in over
         // 300 ms from small and transparent, and out again when the folder starts to close
         // (HomeHook tells us through panelClosing).
-        private long panelOpenAt;
+        long panelOpenAt;
         long panelCloseAt;
-        private long panelLastDraw;
+        long panelLastDraw;
 
         /**
          * box = the shape around host's icons. pictures: measure the icon pictures only (dock);
