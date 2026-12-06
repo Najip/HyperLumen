@@ -175,19 +175,31 @@ final class HomeHook {
                 if (fv != null) Highlight.panelOpening(fv);
             }
         };
-        // Its parameter class (FolderInfo) has moved between launcher versions, so the overloads
-        // are found by name with DexKit once, then cached by their real parameter types.
-        int opens = 0;
-        StringBuilder sigs = new StringBuilder();
-        for (Method m : Find.methods(cl, apk, launcher, "openFolder", "home.openFolder")) {
+        // The earliest signal of all: the tap on a folder icon reaches Launcher.onClick(View)
+        // before any opening code runs. (Launcher.openFolder, HyperCeiler's hook, isn't on this
+        // launcher version: DexKit found no such method on the class.)
+        StringBuilder how = new StringBuilder();
+        final Class<?> folderIcon = X.cls("com.miui.home.folder.FolderIcon", cl) != null
+                ? X.cls("com.miui.home.folder.FolderIcon", cl) : X.cls("com.miui.home.launcher.FolderIcon", cl);
+        Method onClick = X.method(launcher, "onClick", View.class);
+        if (folderIcon != null && onClick != null && X.hook(onClick, new X.Hook() {
+            @Override
+            public void before(X.Call c) {
+                if (c.args.length == 1 && folderIcon.isInstance(c.args[0])) {
+                    View fv = panelView();
+                    if (fv != null) Highlight.panelOpening(fv);
+                }
+            }
+        })) how.append("onClick ");
+        // And "openFolder" wherever it lives in this launcher (found once, cached by class and
+        // parameter types), hooked too, and named in Diagnostics.
+        for (Method m : Find.methods(cl, apk, null, "openFolder", "home.openFolder.any")) {
             if (!X.hook(m, opening)) continue;
-            opens++;
-            sigs.append('(');
-            for (Class<?> t : m.getParameterTypes()) sigs.append(t.getSimpleName()).append(',');
-            sigs.append(") ");
+            how.append(m.getDeclaringClass().getSimpleName()).append(".openFolder(");
+            for (Class<?> t : m.getParameterTypes()) how.append(t.getSimpleName()).append(',');
+            how.append(") ");
         }
-        Report.put("home.folder_open", opens > 0 ? "Launcher.openFolder x" + opens + " " + sigs.toString().trim()
-                : "openFolder not found");
+        Report.put("home.folder_open", how.length() > 0 ? how.toString().trim() : "no way in found");
     }
 
     private static boolean treeReported;

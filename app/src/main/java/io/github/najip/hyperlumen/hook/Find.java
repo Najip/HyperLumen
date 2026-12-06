@@ -140,35 +140,42 @@ final class Find {
     }
 
     /**
-     * The methods named name declared on owner, found by DexKit, for a class whose method list
-     * can't be read with reflection (listing it resolves classes the ROM doesn't ship). Cached
-     * as parameter type names, so later starts resolve them with exact lookups, no DexKit.
+     * The methods named name, found by DexKit: declared on owner, or anywhere in the apk when
+     * owner is null. For classes whose method list can't be read with reflection (listing it
+     * resolves classes the ROM doesn't ship), and for finding out which class a method lives in.
+     * Cached as "class|parameter types", so later starts resolve them with exact lookups.
      */
     static synchronized List<Method> methods(ClassLoader cl, String apk, Class<?> owner, String name, String key) {
         List<Method> out = new ArrayList<>();
-        if (apk == null || owner == null) return out;
+        if (apk == null) return out;
         String ck = "n." + key + "@" + stamp(apk);
         String hit = CACHE.getProperty(ck);
         try {
             if (hit != null) {
                 for (String line : hit.split("\n")) {
-                    if (line.isEmpty()) continue;
-                    Method m = bySignature(cl, owner, name, line);
+                    if (line.isEmpty() || line.equals("-")) continue;
+                    int bar = line.indexOf('|');
+                    Class<?> c = X.cls(line.substring(0, bar), cl);
+                    Method m = c != null ? bySignature(cl, c, name, line.substring(bar + 1)) : null;
                     if (m != null) out.add(m);
                 }
                 return out;
             }
             DexKitBridge b = bridge(apk);
             if (b == null) return out;
-            MethodDataList r = b.findMethod(FindMethod.create()
-                    .matcher(MethodMatcher.create().declaredClass(owner.getName()).name(name)));
+            MethodMatcher matcher = MethodMatcher.create().name(name);
+            if (owner != null) matcher.declaredClass(owner.getName());
+            MethodDataList r = b.findMethod(FindMethod.create().matcher(matcher));
             StringBuilder sb = new StringBuilder();
             for (MethodData d : r) {
+                if (out.size() >= 16) break;
                 try {
                     out.add(d.getMethodInstance(cl));
-                    StringBuilder line = new StringBuilder();
+                    StringBuilder line = new StringBuilder(d.getClassName()).append('|');
+                    boolean first = true;
                     for (String t : d.getParamTypeNames()) {
-                        if (line.length() > 0) line.append(',');
+                        if (!first) line.append(',');
+                        first = false;
                         line.append(t);
                     }
                     sb.append(line).append('\n');
@@ -184,9 +191,8 @@ final class Find {
         return out;
     }
 
-    /** owner.name(types), types given as a comma list of class names ("-" = none found before). */
+    /** owner.name(types), types given as a comma list of class names. */
     private static Method bySignature(ClassLoader cl, Class<?> owner, String name, String csv) {
-        if (csv.equals("-")) return null;
         try {
             String[] names = csv.isEmpty() ? new String[0] : csv.split(",");
             Class<?>[] types = new Class<?>[names.length];
