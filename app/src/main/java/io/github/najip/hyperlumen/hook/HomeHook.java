@@ -147,37 +147,43 @@ final class HomeHook {
 
         // The closing animation starts in Launcher.closeFolder (HyperCeiler hooks it there too).
         // Launcher's method list can't be read on this ROM (it names classes the ROM doesn't
-        // ship), so each overload is looked up by its exact signature.
+        // ship), so each overload is looked up by its exact signature, walking the superclasses.
+        // The folder layer itself comes from the inflate hook above (lastCling): this launcher
+        // has no getFolderCling.
         Class<?> launcher = X.cls(LAUNCHER, cl);
-        final Method getCling = launcher != null ? X.method(launcher, "getFolderCling") : null;
-        if (launcher != null && getCling != null) {
-            X.Hook closing = new X.Hook() {
-                @Override
-                public void before(X.Call c) throws Throwable {
-                    Object root = getCling.invoke(c.self);
-                    if (!(root instanceof View)) return;
-                    View fv = byClassName((View) root, "FolderView", 0);
-                    if (fv != null) Highlight.panelClosing(fv);
-                }
-            };
-            int hooked = 0;
-            Method[] closers = {
-                    X.method(launcher, "closeFolder", boolean.class),
-                    X.method(launcher, "closeFolder"),
-                    X.method(launcher, "closeFolder", boolean.class, boolean.class, boolean.class, boolean.class),
-            };
-            for (Method m : closers) {
-                if (m != null && X.hook(m, closing)) hooked++;
-            }
-            Report.put("home.folder_close", hooked > 0 ? "Launcher.closeFolder x" + hooked : "closeFolder not found");
+        if (launcher == null) {
+            Report.put("home.folder_close", "Launcher not found");
+            return;
         }
+        X.Hook closing = new X.Hook() {
+            @Override
+            public void before(X.Call c) {
+                View root = lastCling != null ? lastCling.get() : null;
+                if (root == null) return;
+                View fv = byClassName(root, "FolderView", 0);
+                if (fv != null) Highlight.panelClosing(fv);
+            }
+        };
+        int hooked = 0;
+        for (Class<?>[] args : new Class<?>[][]{{boolean.class}, {}, {boolean.class, boolean.class},
+                {boolean.class, boolean.class, boolean.class, boolean.class}}) {
+            Method m = null;
+            for (Class<?> k = launcher; k != null && m == null && !k.getName().startsWith("android."); k = k.getSuperclass()) {
+                m = X.method(k, "closeFolder", args);
+            }
+            if (m != null && X.hook(m, closing)) hooked++;
+        }
+        Report.put("home.folder_close", hooked > 0 ? "Launcher.closeFolder x" + hooked : "closeFolder not found");
     }
 
     private static boolean treeReported;
     private static boolean panelReported;
+    /** The folder layer last seen (set when it is built): the close hook reads it. */
+    private static java.lang.ref.WeakReference<View> lastCling;
 
     /** root = the layer an opened folder is shown in: put the panel on its FolderView. */
     private static void folderLayer(final View root) {
+        lastCling = new java.lang.ref.WeakReference<>(root);
         root.post(() -> attachPanel(root));
         root.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
             @Override

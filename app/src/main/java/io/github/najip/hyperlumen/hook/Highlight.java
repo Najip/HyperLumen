@@ -452,7 +452,7 @@ final class Highlight {
                 panelWasShown = shown;
                 if (panelCloseAt > 0) {
                     // The folder is closing: shrink and fade, roughly with the flying icons.
-                    float out = Math.min(1f, (now - panelCloseAt) / 220f);
+                    float out = Math.min(1f, (now - panelCloseAt) / 180f);
                     out = 1f - (1f - out) * (1f - out);
                     box.inset(box.width() * 0.30f * out, box.height() * 0.30f * out);
                     a = panelAlpha * (1f - out);
