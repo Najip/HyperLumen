@@ -444,12 +444,14 @@ final class Highlight {
                 a = plateOpacity((ImageView) v);
             } else if (kind == PANEL) {
                 long now = android.os.SystemClock.uptimeMillis();
-                boolean shown = v.isShown();
-                if (shown && !panelWasShown) {
-                    panelOpenAt = now;          // the folder was just opened
+                // A fresh open = the panel starts drawing again after a pause. (Watching the
+                // layer's visibility missed reopens: this launcher keeps the folder layer
+                // attached and visible between folders, so only the very first open bloomed.)
+                if (now - panelLastDraw > 300) {
+                    panelOpenAt = now;
                     panelCloseAt = 0;
                 }
-                panelWasShown = shown;
+                panelLastDraw = now;
                 if (panelCloseAt > 0) {
                     // The folder is closing: shrink and fade, roughly with the flying icons.
                     float out = Math.min(1f, (now - panelCloseAt) / 180f);
@@ -597,7 +599,7 @@ final class Highlight {
         // (HomeHook tells us through panelClosing).
         private long panelOpenAt;
         long panelCloseAt;
-        private boolean panelWasShown;
+        private long panelLastDraw;
 
         /**
          * box = the shape around host's icons. pictures: measure the icon pictures only (dock);
