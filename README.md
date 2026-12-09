@@ -37,8 +37,16 @@ Needs LSPosed with the modern Xposed API (API 101 or newer).
 1. Download the APK from **Releases**. The canary release is the newest build of `main`.
 2. Install it and enable **HyperLumen** in LSPosed. The scopes (System UI, System UI plugin,
    System launcher) are set by the module.
-3. Open HyperLumen and tap **Restart System UI** and **Restart launcher** (needs root).
+3. Open HyperLumen, go to **System** and tap **Restart ticked apps** (needs root).
    After that, settings apply live through LSPosed.
+
+### Updating
+
+**System → Updates** gets the newest build of the chosen channel with a progress bar and a
+live output: the download is checked against the SHA-256 GitHub publishes for the file, and
+against being HyperLumen at all, before root installs it. The app then opens again and asks
+to restart System UI and the launcher. Each of them reports which build it loaded, so the
+app also notices an update installed any other way and says which ones still need a restart.
 
 ## How it stays fast
 

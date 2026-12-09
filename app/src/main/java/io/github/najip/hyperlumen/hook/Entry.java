@@ -76,6 +76,10 @@ public class Entry extends XposedModule {
     private void common(ApplicationInfo ai) {
         Report.log("loaded on " + getFrameworkName() + " " + getFrameworkVersion() + ", API " + getApiVersion());
         Report.put("framework", getFrameworkName() + " " + getFrameworkVersion() + " (API " + getApiVersion() + ")");
+        // The build this process loaded (constants compiled into this very code). The settings
+        // app compares it with the installed one: a process that is behind needs a restart.
+        Report.put("build", io.github.najip.hyperlumen.BuildConfig.VERSION_NAME);
+        Report.put("build_code", String.valueOf(io.github.najip.hyperlumen.BuildConfig.VERSION_CODE));
         Find.init(ai);
         Conf.init();
         safe("native", Native::resolve);

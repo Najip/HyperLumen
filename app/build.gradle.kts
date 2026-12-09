@@ -45,6 +45,12 @@ android {
         }
     }
 
+    // BuildConfig.VERSION_CODE / VERSION_NAME: the hooks report which build each hooked app
+    // loaded, so the settings app can tell when System UI or the launcher is still on an older one.
+    buildFeatures {
+        buildConfig = true
+    }
+
     // Lint can't see Xposed/HyperOS reflection and would block release builds on false alarms.
     lint {
         checkReleaseBuilds = false

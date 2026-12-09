@@ -85,6 +85,7 @@ public final class SettingsActivity extends Activity {
     private LumenPreview preview;
     private SeekBar angleBar;
     private TextView diag, diagSummary, diagToggle;
+    private TextView staleNote, lastNoticeBody;
     private ScrollView diagScroll;
     private boolean diagOpen;
 
@@ -108,6 +109,8 @@ public final class SettingsActivity extends Activity {
         main.removeCallbacks(showDiag);
         main.postDelayed(showDiag, 300);
     };
+    /** The one on screen: an update run reports to whichever activity is alive. */
+    private static volatile SettingsActivity live;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -116,7 +119,11 @@ public final class SettingsActivity extends Activity {
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
                 == Configuration.UI_MODE_NIGHT_YES;
         if (b != null) tab = Math.max(0, Math.min(TABS.length - 1, b.getInt(STATE_TAB, 0)));
+        // Opened again by the updater after it installed a build: straight to where updates are.
+        else if (getIntent() != null && getIntent().getBooleanExtra("updated", false)) tab = TABS.length - 1;
         palette();
+        live = this;
+        lastUpdate();
         App.onConnectionChange(connection);
         getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(statusChanged);
         rebuild();
@@ -133,6 +140,7 @@ public final class SettingsActivity extends Activity {
         App.removeListener(connection);
         getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(statusChanged);
         main.removeCallbacksAndMessages(null);
+        if (live == this) live = null;
         super.onDestroy();
     }
 
@@ -145,7 +153,10 @@ public final class SettingsActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        live = this;
         showDiagnostics();
+        showUpdate();
+        askToRestart();
     }
 
     /** (Re)draw the screen; the controls only reach System UI once LSPosed's service is connected. */
@@ -596,6 +607,18 @@ public final class SettingsActivity extends Activity {
         // part keeps running the old code until it is restarted. One button restarts every
         // ticked one together, so none is forgotten (a forgotten launcher means folder glass
         // and dock changes only appear "after a reboot").
+        // Each hooked app reports which build it loaded: one that is behind the installed app
+        // is named here until it has been restarted.
+        View stale = notice("Restart needed", "", true);
+        staleNote = lastNoticeBody;
+        page.addView(shownWhen(stale, () -> {
+            String who = staleApps();
+            if (staleNote != null && !who.isEmpty()) {
+                staleNote.setText(who + (who.contains(" and ") ? " are" : " is") + " still running an older build of HyperLumen. "
+                        + "Restart " + (who.contains(" and ") ? "them" : "it") + " below to load this one.");
+            }
+            return !who.isEmpty();
+        }), topMargin(6));
         LinearLayout c = card("Restart");
         c.addView(note("Sliders apply live, but a new build only loads when the app it hooks restarts. Restart all ticked apps after an update, or when something looks stuck. Needs root."));
         final SharedPreferences ui = getSharedPreferences("ui", MODE_PRIVATE);
@@ -604,21 +627,8 @@ public final class SettingsActivity extends Activity {
         c.addView(toggleRaw("Launcher", "Folders, dock, app open and close.",
                 ui.getBoolean("restart_home", true), on -> ui.edit().putBoolean("restart_home", on).apply()));
         LinearLayout row = buttonRow();
-        row.addView(button("Restart ticked apps", true, v -> {
-            boolean sys = ui.getBoolean("restart_sysui", true);
-            boolean home = ui.getBoolean("restart_home", true);
-            if (!sys && !home) {
-                toast("Nothing ticked");
-                return;
-            }
-            StringBuilder cmd = new StringBuilder();
-            if (sys) cmd.append("killall com.android.systemui || pkill -f com.android.systemui");
-            if (home) {
-                if (cmd.length() > 0) cmd.append("; ");
-                cmd.append("am force-stop com.miui.home");
-            }
-            root(cmd.toString());
-        }), weight());
+        row.addView(button("Restart ticked apps", true,
+                v -> restartScoped(ui.getBoolean("restart_sysui", true), ui.getBoolean("restart_home", true))), weight());
         c.addView(row);
 
         updatesCard();
@@ -920,6 +930,7 @@ public final class SettingsActivity extends Activity {
         d.setTextColor(warn ? cWarnText : cOnChip);
         d.setPadding(0, px(4), 0, 0);
         n.addView(d);
+        lastNoticeBody = d;
         return n;
     }
 
@@ -1062,13 +1073,92 @@ public final class SettingsActivity extends Activity {
 
     // ------------------------------------------------------------------------------- updates
 
-    private Updater.Build found;
-    private TextView updStatus;
-    private TextView updInstall;
+    // One update run. Static: it must outlive the views (they are rebuilt whenever LSPosed
+    // connects) and the activity (a rotation makes a new one) while its thread keeps working.
+    private static Updater.Build found;
+    private static volatile boolean updRunning, updBad, updBarShown, updJump;
+    private static volatile String updText = "";
+    private static volatile float updBarTo;             // 0..1
+    private static final StringBuilder UPD_LOG = new StringBuilder();
+    private static final Handler UI = new Handler(Looper.getMainLooper());
+
+    private TextView updStatus, updInstall, updCheck, updLog;
+    private BarView updBar;
+    private ScrollView updLogScroll;
+
+    private static String updLog() {
+        synchronized (UPD_LOG) {
+            return UPD_LOG.toString();
+        }
+    }
+
+    private static void updLogSet(String text) {
+        synchronized (UPD_LOG) {
+            UPD_LOG.setLength(0);
+            UPD_LOG.append(text);
+        }
+    }
+
+    private static void updLine(String line) {
+        synchronized (UPD_LOG) {
+            UPD_LOG.append(line).append('\n');
+        }
+    }
+
+    /** From the update's thread: show the run's present state on whichever screen is alive. */
+    private static void updChanged() {
+        UI.post(() -> {
+            SettingsActivity a = live;
+            if (a != null) a.showUpdate();
+        });
+    }
+
+    /** Main thread: the run's state onto this screen's views. */
+    private void showUpdate() {
+        if (updStatus == null || updBar == null) return;
+        updStatus.setText(updText);
+        updStatus.setTextColor(updBad ? cWarnText : cMuted);
+        updBar.setVisibility(updBarShown ? View.VISIBLE : View.GONE);
+        updBar.set(updBarTo, updBad ? cWarnText : cAccent, updJump);
+        updJump = false;
+        String log = updLog().trim();
+        if (!log.contentEquals(updLog.getText())) {
+            updLog.setText(log);
+            updLogScroll.post(() -> updLogScroll.fullScroll(View.FOCUS_DOWN));     // newest line in view
+        }
+        updLogScroll.setVisibility(log.isEmpty() ? View.GONE : View.VISIBLE);
+        if (updRunning) setInstall("Install", false);
+        if (updCheck != null) {
+            updCheck.setEnabled(!updRunning);
+            updCheck.setAlpha(updRunning ? 0.38f : 1f);
+        }
+    }
+
+    /**
+     * When the app starts: how the last update ended, from its output file. A failed one stays
+     * on the Updates card with its output until the next try; a finished one needs nothing more
+     * (the question about restarting comes from what System UI and the launcher report).
+     */
+    private void lastUpdate() {
+        if (updRunning) return;
+        String out = Updater.readProgress(this);
+        String how = Updater.result(out);
+        if (how.equals("failed")) {
+            String why = "";
+            for (String line : out.split("\n")) if (line.startsWith("! ")) why = line.substring(2);
+            updText = "The last update failed" + (why.isEmpty() ? "." : ": " + why);
+            updBad = true;
+            updBarShown = false;
+            updLogSet(out.replaceAll("(?m)^RESULT=.*\n?", ""));
+        } else if (how.equals("ok")) {
+            //noinspection ResultOfMethodCallIgnored
+            Updater.progressFile(this).delete();
+        }
+    }
 
     private void updatesCard() {
         LinearLayout up = card("Updates");
-        up.addView(note("Gets the newest build from GitHub and installs it with root, then restarts System UI and the launcher. "
+        up.addView(note("Gets the newest build from GitHub, checks it and installs it with root. The app then opens again and asks to restart System UI and the launcher. "
                 + "The repo is private: paste a fine-grained token with read-only Contents access to " + Updater.REPO + "."));
         final EditText tok = new EditText(this);
         tok.setHint("GitHub token (github_pat_...)");
@@ -1108,10 +1198,15 @@ public final class SettingsActivity extends Activity {
             t.setGravity(Gravity.CENTER);
             t.setPadding(0, px(10), 0, px(10));
             t.setOnClickListener(v -> {
+                if (updRunning) return;             // not in the middle of an update
                 Updater.setChannel(this, Updater.CHANNELS[index]);
                 found = null;
                 setInstall("Install", false);
-                updStatus.setText("");
+                updText = "";
+                updBad = false;
+                updBarShown = false;
+                updLogSet("");
+                showUpdate();
                 show.run();
             });
             opts[n] = t;
@@ -1124,17 +1219,36 @@ public final class SettingsActivity extends Activity {
         updStatus.setTextColor(cMuted);
         updStatus.setPadding(px(2), px(8), px(2), 0);
         up.addView(updStatus);
+        // One bar for the whole run (download to 60 %, then the install) and its live output.
+        updBar = new BarView(this, cInset);
+        LinearLayout.LayoutParams barAt = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(6));
+        barAt.topMargin = px(10);
+        up.addView(updBar, barAt);
+        updLog = text("", 11, false);
+        updLog.setTypeface(Typeface.MONOSPACE);
+        updLog.setTextIsSelectable(true);
+        updLog.setLineSpacing(px(2), 1f);
+        updLog.setPadding(px(12), px(10), px(12), px(10));
+        updLogScroll = new CappedScrollView(this, px(150));
+        updLogScroll.setNestedScrollingEnabled(true);
+        updLogScroll.setScrollbarFadingEnabled(false);
+        updLogScroll.setBackground(round(cInset, 14));
+        updLogScroll.setClipToOutline(true);
+        updLogScroll.addView(updLog, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        up.addView(updLogScroll, topMargin(10));
         LinearLayout row = buttonRow();
-        row.addView(button("Check for update", false, v -> {
+        updCheck = button("Check for update", false, v -> {
             Updater.setToken(this, tok.getText().toString());
             checkUpdate();
-        }), weight());
+        });
+        row.addView(updCheck, weight());
         row.addView(gap());
         updInstall = button("Install", true, v -> installUpdate());
         row.addView(updInstall, weight());
         up.addView(row);
         show.run();
-        setInstall("Install", false);
+        setInstall(found != null && found.code <= Updater.installedCode(this) ? "Install anyway" : "Install", found != null && !updRunning);
+        showUpdate();
     }
 
     private void setInstall(String label, boolean enabled) {
@@ -1145,16 +1259,22 @@ public final class SettingsActivity extends Activity {
     }
 
     private void checkUpdate() {
-        updStatus.setText("Checking…");
+        if (updRunning) return;
+        updText = "Checking...";
+        updBad = false;
+        updBarShown = false;
+        updLogSet("");
+        showUpdate();
         setInstall("Install", false);
+        final android.content.Context app = getApplicationContext();
         new Thread(() -> {
             String msg;
             Updater.Build b = null;
-            boolean newer = false;
+            boolean newer = false, failed = false;
             try {
-                b = Updater.latest(this);
-                long have = Updater.installedCode(this);
-                int at = java.util.Arrays.asList(Updater.CHANNELS).indexOf(Updater.channel(this));
+                b = Updater.latest(app);
+                long have = Updater.installedCode(app);
+                int at = java.util.Arrays.asList(Updater.CHANNELS).indexOf(Updater.channel(app));
                 String where = Updater.CHANNEL_LABELS[Math.max(0, at)];
                 if (b == null) msg = "No " + where + " build with an APK yet.";
                 else {
@@ -1166,39 +1286,256 @@ public final class SettingsActivity extends Activity {
                 }
             } catch (Exception e) {
                 msg = "Couldn't check: " + e.getMessage();
+                failed = true;
             }
-            final boolean nw = newer;
+            final boolean nw = newer, bad = failed;
             final String m = msg;
             final Updater.Build fb = b;
-            runOnUiThread(() -> {
+            UI.post(() -> {
                 found = fb;
-                updStatus.setText(m);
-                setInstall(fb == null || nw ? "Install" : "Install anyway", fb != null);
+                updText = m;
+                updBad = bad;
+                SettingsActivity a = live;
+                if (a == null) return;
+                a.showUpdate();
+                a.setInstall(fb == null || nw ? "Install" : "Install anyway", fb != null);
             });
         }).start();
     }
 
     private void installUpdate() {
         final Updater.Build b = found;
-        if (b == null) return;
-        setInstall("Install", false);
-        updStatus.setText("Downloading " + b.version + "…");
-        new Thread(() -> {
-            String msg;
-            try {
-                java.io.File apk = Updater.download(this, b);
-                runOnUiThread(() -> updStatus.setText("Installing with root… the app closes and System UI restarts."));
-                int code = Updater.install(apk);
-                msg = code == 0 ? "Installing… (if nothing happens, grant root to HyperLumen)" : "Root was refused (grant it in KernelSU/Magisk)";
-            } catch (Exception e) {
-                msg = "Update failed: " + e.getMessage();
+        if (b == null || updRunning) return;
+        updRunning = true;
+        updBad = false;
+        updBarShown = true;
+        updBarTo = 0f;
+        updJump = true;
+        updText = "Downloading " + b.version;
+        updLogSet("");
+        showUpdate();
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> runUpdate(app, b)).start();
+    }
+
+    // Connection trouble is retried by itself: 3 tries in all, with a short wait counted down
+    // in the status line (the addon's updater does the same).
+    private static final int NET_TRIES = 3;
+    private static final int[] NET_WAIT = {5, 10};
+
+    /** The whole run, on its own thread. Everything it shows goes through the static state above. */
+    private static void runUpdate(android.content.Context c, final Updater.Build b) {
+        try {
+            Updater.Listener l = new Updater.Listener() {
+                @Override
+                public void line(String text) {
+                    updLine(text);
+                    updChanged();
+                }
+
+                @Override
+                public void bytes(long have, long total) {
+                    // Download is the first 60 % of the bar. No size from GitHub: creep instead.
+                    float part = total > 0 ? Math.min(0.99f, have / (float) total) : 1f - (float) Math.exp(-have / 2e6);
+                    updBarTo = 0.6f * part;
+                    updText = "Downloading " + b.version + (total > 0
+                            ? " (" + mb(have) + " / " + mb(total) + " MB)" : " (" + mb(have) + " MB)");
+                    updChanged();
+                }
+            };
+            java.io.File apk = null;
+            for (int tryNo = 1; apk == null; tryNo++) {
+                try {
+                    apk = Updater.download(c, b, l);
+                } catch (java.io.IOException e) {
+                    String why = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+                    updLine("! " + why);
+                    if (tryNo >= NET_TRIES) throw new Exception("no connection after " + NET_TRIES + " tries. Check the internet, VPN or DNS and try again");
+                    int wait = NET_WAIT[Math.min(tryNo - 1, NET_WAIT.length - 1)];
+                    updLine("- No connection (try " + tryNo + " of " + NET_TRIES + "), trying again in " + wait + " s");
+                    for (int n = wait; n > 0; n--) {
+                        updText = "No connection. Try " + (tryNo + 1) + " of " + NET_TRIES + " in " + n + " s";
+                        updChanged();
+                        Thread.sleep(1000);
+                    }
+                    updBarTo = 0f;          // a new try starts from zero, without sliding back
+                    updJump = true;
+                    updText = "Downloading " + b.version;
+                    updChanged();
+                }
             }
-            final String m = msg;
-            runOnUiThread(() -> {
-                updStatus.setText(m);
-                setInstall("Install", found != null);
+
+            updBarTo = 0.6f;
+            updText = "Installing. The app closes when it is done and opens again.";
+            updChanged();
+            int su = Updater.install(c, apk, updLog());
+            if (su != 0) throw new Exception("root was refused. Grant HyperLumen root in KernelSU or Magisk and try again");
+
+            // The installer runs on its own now and writes what it does to the output file: read
+            // it a few times a second. It gives no percentage, so the bar creeps towards the end
+            // while it works, a little faster with every new line. A successful install ends
+            // this process; the reopened app takes it from there.
+            long t0 = android.os.SystemClock.uptimeMillis(), changed = t0;
+            int length = -1;
+            for (;;) {
+                Thread.sleep(400);
+                String out = Updater.readProgress(c);
+                long now = android.os.SystemClock.uptimeMillis();
+                if (out.length() != length) {
+                    length = out.length();
+                    changed = now;
+                    updLogSet(out.replaceAll("(?m)^RESULT=.*\n?", ""));
+                }
+                String how = Updater.result(out);
+                if (how.equals("failed")) {
+                    String why = "the installer failed";
+                    for (String line : out.split("\n")) if (line.startsWith("! ")) why = line.substring(2);
+                    throw new Exception(why);
+                }
+                if (how.equals("ok")) {
+                    updBarTo = 1f;
+                    updText = "Installed. Opening again...";
+                    updChanged();
+                    return;
+                }
+                if (now - changed > 60_000) throw new Exception("no answer from the installer for a minute. Check that HyperLumen has root");
+                int lines = out.length() - out.replace("\n", "").length();
+                double creep = 0.97 * (1 - Math.exp(-((now - t0) / 5000.0 + lines / 40.0)));
+                updBarTo = 0.6f + 0.4f * (float) creep;
+                updChanged();
+            }
+        } catch (Throwable e) {
+            updBad = true;
+            updText = "Update failed: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+            updLine("! " + updText);
+        } finally {
+            updRunning = false;
+            UI.post(() -> {
+                SettingsActivity a = live;
+                if (a == null) return;
+                a.showUpdate();
+                a.setInstall("Install", found != null);
             });
-        }).start();
+        }
+    }
+
+    private static String mb(long bytes) {
+        return String.valueOf(Math.round(bytes / 1024f / 1024f * 10) / 10f);
+    }
+
+    /** The update's progress bar: a rounded track whose fill glides to each new value. */
+    private static final class BarView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final int track;
+        private int fill;
+        private float shown, target;
+
+        BarView(android.content.Context c, int track) {
+            super(c);
+            this.track = track;
+        }
+
+        /** jump = start from here (a fresh run or a new try) instead of gliding back to it. */
+        void set(float to, int color, boolean jump) {
+            target = Math.max(0f, Math.min(1f, to));
+            fill = color;
+            if (jump) shown = target;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float w = getWidth(), h = getHeight(), r = h / 2f;
+            paint.setColor(track);
+            c.drawRoundRect(0, 0, w, h, r, r, paint);
+            shown += (target - shown) * 0.16f;
+            if (Math.abs(target - shown) < 0.002f) shown = target;
+            if (shown > 0f) {
+                paint.setColor(fill);
+                c.drawRoundRect(0, 0, Math.max(h, w * shown), h, r, r, paint);
+            }
+            if (shown != target) postInvalidateOnAnimation();
+        }
+    }
+
+    // ------------------------------------------------------------------------------- restarting
+    //
+    // System UI and the launcher each report which build of HyperLumen they loaded (build_code,
+    // see hook/Entry). One that is behind the installed app is still running the previous
+    // build: that is what "restart needed" means, whichever way the update was installed.
+
+    /** The build a hooked app reports: its code, 0 when it reports nothing at all, -1 when it
+     *  reports but names no build (it runs one from before builds were reported: an old one). */
+    private long runningCode(String proc) {
+        SharedPreferences st = getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE);
+        String v = st.getString(proc + ".build_code", null);
+        if (v == null) {
+            for (String k : st.getAll().keySet()) if (k.startsWith(proc + ".")) return -1;
+            return 0;
+        }
+        try {
+            return Long.parseLong(v.trim());
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private boolean stale(String proc) {
+        long running = runningCode(proc);
+        return running != 0 && running != Updater.installedCode(this);
+    }
+
+    /** "System UI", "the launcher", "System UI and the launcher", or "" when both are current. */
+    private String staleApps() {
+        boolean sys = stale("systemui"), home = stale("home");
+        return sys && home ? "System UI and the launcher" : sys ? "System UI" : home ? "The launcher" : "";
+    }
+
+    private void restartScoped(boolean sys, boolean home) {
+        if (!sys && !home) {
+            toast("Nothing ticked");
+            return;
+        }
+        StringBuilder cmd = new StringBuilder();
+        if (sys) cmd.append("killall com.android.systemui || pkill -f com.android.systemui");
+        if (home) {
+            if (cmd.length() > 0) cmd.append("; ");
+            cmd.append("am force-stop com.miui.home");
+        }
+        root(cmd.toString());
+    }
+
+    private AlertDialog restartDialog;
+
+    /**
+     * After an update, once per installed build: ask to restart the hooked apps that still run
+     * the previous one. (Later, the notice above the Restart card keeps saying so.)
+     */
+    private void askToRestart() {
+        final boolean sys = stale("systemui"), home = stale("home");
+        if ((!sys && !home) || updRunning || (restartDialog != null && restartDialog.isShowing())) return;
+        final SharedPreferences ui = getSharedPreferences("ui", MODE_PRIVATE);
+        long have = Updater.installedCode(this);
+        if (ui.getLong("asked_restart_for", 0) == have) return;
+        ui.edit().putLong("asked_restart_for", have).apply();
+
+        final boolean[] tick = {sys, home};
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(px(20), px(4), px(20), 0);
+        TextView why = text(staleApps() + (sys && home ? " still run" : " still runs")
+                + " the previous build. The new one loads when " + (sys && home ? "they restart." : "it restarts."), 14, false);
+        why.setTextColor(cMuted);
+        why.setPadding(0, 0, 0, px(8));
+        box.addView(why);
+        if (sys) box.addView(toggleRaw("System UI", "The screen blinks for a second.", true, on -> tick[0] = on));
+        if (home) box.addView(toggleRaw("Launcher", "The home screen reloads.", true, on -> tick[1] = on));
+        restartDialog = new AlertDialog.Builder(this)
+                .setTitle("HyperLumen " + Updater.installedName(this) + " is installed")
+                .setView(box)
+                .setPositiveButton("Restart now", (d, w) -> restartScoped(tick[0], tick[1]))
+                .setNegativeButton("Later", null)
+                .show();
     }
 
     // ------------------------------------------------------------------------------- actions
@@ -1221,6 +1558,7 @@ public final class SettingsActivity extends Activity {
      * about); opened, all of it, in a box that scrolls inside the page.
      */
     private void showDiagnostics() {
+        refresh();              // "restart needed" follows what System UI and the launcher report
         if (diag == null) return;
         String all = diagnostics();
         String[] lines = all.split("\n");
@@ -1295,6 +1633,7 @@ public final class SettingsActivity extends Activity {
         long upd = st.getLong("_updated", 0);
         sb.append("last report: ").append(upd == 0 ? "none yet (restart System UI / launcher)"
                 : DateFormat.getDateTimeInstance().format(new Date(upd))).append('\n');
+        sb.append("running: System UI ").append(runningLine("systemui")).append(", launcher ").append(runningLine("home")).append('\n');
         sb.append("settings: ").append(settingsLine()).append('\n');
         Map<String, ?> all = new TreeMap<>(st.getAll());
         // Errors first; then what each process found; then each process's timeline, one event
@@ -1322,6 +1661,13 @@ public final class SettingsActivity extends Activity {
             }
         }
         return sb.toString().trim();
+    }
+
+    /** The build a hooked app loaded, and whether that is behind the installed app. */
+    private String runningLine(String proc) {
+        String name = getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE).getString(proc + ".build", null);
+        if (name == null) return runningCode(proc) == 0 ? "not reporting" : "a build from before builds were reported (OLDER than this app: restart it)";
+        return name + (stale(proc) ? " (OLDER than this app: restart it)" : "");
     }
 
     /** The settings that differ from a fresh install, by their keys (never the update token). */
