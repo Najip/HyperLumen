@@ -77,3 +77,5 @@ Versions count up by themselves: after `v0.2.0` is released, the next builds are
 `baseVersion` in `app/build.gradle.kts`.
 
 Locally: `./gradlew assembleRelease` (Android SDK 35, JDK 17).
+
+Updates install over each other: canary builds count up by time, so any newer push shows up in the app.

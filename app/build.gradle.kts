@@ -2,7 +2,7 @@ plugins {
     id("com.android.application")
 }
 
-// The version line builds belong to. CI counts up from the newest release by itself (0.2.0 released ->
+// The version line builds belong to (test build: updater progress). CI counts up from the newest release by itself (0.2.0 released ->
 // the next builds are 0.2.1), so this only needs changing to start a new line, e.g. "0.3.0".
 // Read by .github/scripts/base_version.sh: keep it on one line in exactly this form.
 val baseVersion = "0.2.0"
