@@ -1,0 +1,704 @@
+package io.github.najip.hyperlumen.hook;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
+import android.os.SystemClock;
+import android.view.Choreographer;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewConfiguration;
+import android.view.ViewGroup;
+
+import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+
+/**
+ * Lock screen, the iOS way.
+ *
+ * 1. Where the notifications sit. HyperOS lists them under the clock. iOS rests them on the
+ *    bottom of the screen, within reach of a thumb, and by default shows only the newest card
+ *    with the edges of the others under it; a tap opens the stack into a list, a tap beside the
+ *    list (or the screen going off) closes it again.
+ *
+ *    Nothing is laid out by us. SystemUI works out a target place for every notification
+ *    (StackScrollAlgorithm.resetViewStates) and then moves the rows there, animating if it
+ *    wants to. We change those targets right after they are worked out, on the lock screen
+ *    only: so HyperOS's own animations, touch handling and swipes keep working on the rows
+ *    wherever they end up, and the shade is never touched.
+ *
+ * 2. The two corner buttons (torch, camera) get round glass behind them.
+ *
+ * Every name used here is looked up at run time and written to Diagnostics (lock.*): if this
+ * ROM calls something differently, the layout simply stays HyperOS's own.
+ */
+final class LockHook {
+    private static final String ALGO = "com.android.systemui.statusbar.notification.stack.StackScrollAlgorithm";
+    private static final String BOTTOM_AREA = "com.android.keyguard.injector.KeyguardBottomAreaInjector";
+    /** Room under the top card for each card edge showing below it (NotifHook draws them). */
+    private static final float EDGE_DP = 5f;
+    private static final long OPEN_MS = 380;
+
+    private static int depth, fails;
+    private static WeakReference<ViewGroup> hostRef;
+    private static WeakReference<View> topRef;
+    private static int under;
+    private static float amount;
+    /** The last arrangement was a stack on the lock screen (taps on it are ours). */
+    private static boolean live;
+    private static boolean touchOk;
+    private static float topH, listBottom;
+
+    // 0 = stacked, 1 = opened into a list
+    private static float prog, animFrom, animTo;
+    private static long animAt;
+
+    static void install(ClassLoader cl, ApplicationInfo ai) {
+        layout(cl, ai != null ? ai.sourceDir : null);
+        buttons(cl);
+    }
+
+    // ------------------------------------------------------------------ for NotifHook
+
+    /** How many card edges show under row's card right now (0 = it is not the stack's top). */
+    static int under(View row) {
+        return live && amount > 0.01f && row != null && topRef != null && topRef.get() == row ? under : 0;
+    }
+
+    /** How far out those edges are, 0..1. */
+    static float amount() {
+        return amount;
+    }
+
+    // ------------------------------------------------------------------ the layout
+
+    private static void layout(ClassLoader cl, String apk) {
+        LinkedHashSet<Method> found = new LinkedHashSet<>();
+        Class<?> algo = X.cls(ALGO, cl);
+        if (algo != null) {
+            try {
+                for (Method m : algo.getDeclaredMethods()) if (m.getName().equals("resetViewStates")) found.add(m);
+            } catch (Throwable t) {
+                Report.error("lock algorithm methods", t);
+            }
+        }
+        // A ROM may place the rows once more in a class of its own, after AOSP's: take every
+        // resetViewStates there is and act when the outermost one returns.
+        for (Method m : Find.methods(cl, apk, null, "resetViewStates", "lock.reset")) found.add(m);
+        X.Hook h = new X.Hook() {
+            @Override
+            public boolean skip(Object self) {
+                if (Conf.master && Conf.lockLayout != 0 && fails <= 3) return false;
+                live = false;
+                return true;
+            }
+
+            @Override
+            public void before(X.Call c) {
+                depth++;
+            }
+
+            @Override
+            public void after(X.Call c) {
+                if (--depth > 0) return;
+                depth = 0;
+                try {
+                    arrange(c.self, c.args);
+                } catch (Throwable t) {
+                    fails++;
+                    live = false;
+                    Report.error("lock layout", t);
+                }
+            }
+        };
+        StringBuilder how = new StringBuilder();
+        for (Method m : found) {
+            if (m.getParameterCount() == 0 || !X.hook(m, h)) continue;
+            how.append(m.getDeclaringClass().getSimpleName()).append(' ');
+        }
+        Report.put("lock.layout", how.length() > 0 ? "watching " + how.toString().trim() : "resetViewStates not found");
+    }
+
+    private static final ArrayList<View> ROWS = new ArrayList<>(), OTHERS = new ArrayList<>();
+    private static final ArrayList<Object> ROW_STATES = new ArrayList<>(), OTHER_STATES = new ArrayList<>();
+    private static int lastSig;
+
+    private static void arrange(Object algo, Object[] args) throws Exception {
+        ViewGroup host = hostOf(algo);
+        if (host == null || !isList(host)) return;
+        if (hostRef == null || hostRef.get() != host) newHost(host);
+        if (!onLockScreen(args.length > 0 ? args[0] : null, host)) {
+            live = false;
+            return;
+        }
+        ROWS.clear();
+        OTHERS.clear();
+        ROW_STATES.clear();
+        OTHER_STATES.clear();
+        Api api = null;
+        for (int i = 0, count = host.getChildCount(); i < count; i++) {
+            View ch = host.getChildAt(i);
+            if (ch.getVisibility() == View.GONE) continue;
+            Object st = stateOf(ch);
+            if (st == null) continue;
+            Api a = apiOf(st.getClass());
+            if (a == null) {
+                live = false;
+                return;         // this ROM's row state is something else: said in Diagnostics
+            }
+            api = a;
+            if (flag(a.gone, st) || flag(a.hidden, st)) continue;
+            if (isRow(ch)) {
+                ROWS.add(ch);
+                ROW_STATES.add(st);
+            } else {
+                OTHERS.add(ch);
+                OTHER_STATES.add(st);
+            }
+        }
+        int n = ROWS.size();
+        if (n == 0 || api == null) {
+            live = false;
+            return;
+        }
+        float dp = host.getResources().getDisplayMetrics().density;
+        float screenH = host.getRootView().getHeight();
+        int hostTop = topInWindow(host);
+        // The line the notifications rest on. Never below the list's own view: rows may be cut there.
+        float anchor = Math.min(screenH * (1f - Conf.lockBottom) - hostTop, host.getHeight());
+
+        Object s0 = ROW_STATES.get(0);
+        float top0 = api.y.get(s0);
+        float h0 = heightOf(api, s0, ROWS.get(0));
+        float maxBottom = -1e9f;
+        for (int i = 0; i < n; i++) {
+            Object st = ROW_STATES.get(i);
+            maxBottom = Math.max(maxBottom, api.y.get(st) + heightOf(api, st, ROWS.get(i)));
+        }
+        // Down only: a list too long for the room keeps HyperOS's own places.
+        float shift = Math.max(0f, anchor - maxBottom);
+
+        // The stack's edges are drawn by the notification glass, and it opens by a tap: without
+        // either, it would be a pile nobody can look into, so it stays a list.
+        boolean stack = Conf.lockLayout == 2 && n >= 2 && touchOk && Conf.glassOn() && Conf.notif && Conf.notifGroup == 0;
+        float p = stack ? progress() : 1f;
+        int edges = stack ? Math.min(2, n - 1) : 0;
+        float room = edges * EDGE_DP * dp;
+        float closedY = Math.max(top0, anchor - h0 - room);     // stacked: the newest card alone at the bottom
+        float fade = Math.max(0f, Math.min(1f, p * 1.7f - 0.2f));
+        fade = fade * fade * (3f - 2f * fade);
+
+        for (int i = 0; i < n; i++) {
+            Object st = ROW_STATES.get(i);
+            float open = api.y.get(st) + shift;
+            api.y.set(st, closedY + (open - closedY) * p);
+            if (i == 0) {
+                if (room > 0f && api.height != null) api.height.setInt(st, Math.round(h0 + room * (1f - p)));
+            } else if (fade < 1f) {
+                api.alpha.set(st, api.alpha.get(st) * fade);
+            }
+        }
+        for (int i = 0; i < OTHERS.size(); i++) {
+            Object st = OTHER_STATES.get(i);
+            Api a = apiOf(st.getClass());
+            if (a == null) continue;
+            a.y.set(st, a.y.get(st) + shift);
+            if (fade < 1f) a.alpha.set(st, a.alpha.get(st) * fade);
+        }
+
+        View top = ROWS.get(0);
+        if (topRef == null || topRef.get() != top) topRef = new WeakReference<>(top);
+        live = stack;
+        under = edges;
+        amount = stack ? 1f - p : 0f;
+        topH = h0 + room * (1f - p);
+        listBottom = anchor;
+        if (stack && animAt != 0) redrawCard(top);       // its edges move every frame of the opening
+
+        if (animAt == 0) {
+            int sig = n * 131 + Math.round(top0) * 7 + Math.round(anchor) + Conf.lockLayout * 100003 + (p > 0.5f ? 1 : 0);
+            if (sig != lastSig) {
+                lastSig = sig;
+                Report.put("lock.rows", n + " cards, HyperOS put the first at " + pct(top0 + hostTop, screenH)
+                        + "% of the screen; now at " + pct(closedY + (top0 + shift - closedY) * p + hostTop, screenH)
+                        + "%, resting on " + pct(anchor + hostTop, screenH) + "%, "
+                        + (stack ? (p > 0.5f ? "stack opened" : "stacked") : "list")
+                        + ", list view " + pct(hostTop, screenH) + "-" + pct(hostTop + host.getHeight(), screenH) + "%");
+            }
+        }
+    }
+
+    private static int pct(float y, float of) {
+        return Math.round(100f * y / Math.max(1f, of));
+    }
+
+    private static float heightOf(Api api, Object st, View row) throws IllegalAccessException {
+        return api.height != null ? api.height.getInt(st) : row.getHeight();
+    }
+
+    private static int topInWindow(View v) {
+        int t = 0;
+        for (Object o = v; o instanceof View; o = ((View) o).getParent()) t += ((View) o).getTop();
+        return t;
+    }
+
+    /** The card is drawn by the row's background view: make it draw again. */
+    private static void redrawCard(View row) {
+        if (!(row instanceof ViewGroup)) return;
+        ViewGroup g = (ViewGroup) row;
+        for (int i = 0; i < g.getChildCount(); i++) {
+            View ch = g.getChildAt(i);
+            if (ch.getClass().getName().contains("Background")) ch.invalidate();
+        }
+    }
+
+    // ------------------------------------------------------------------ opening and closing
+
+    private static float progress() {
+        if (animAt == 0) return prog;
+        float t = Math.min(1f, (SystemClock.uptimeMillis() - animAt) / (float) OPEN_MS);
+        float e = 1f - (1f - t) * (1f - t) * (1f - t);
+        prog = animFrom + (animTo - animFrom) * e;
+        if (t >= 1f) {
+            prog = animTo;
+            animAt = 0;
+        }
+        return prog;
+    }
+
+    private static void open(boolean yes) {
+        float to = yes ? 1f : 0f;
+        if (animAt == 0 && prog == to) return;
+        animFrom = prog;
+        animTo = to;
+        animAt = SystemClock.uptimeMillis();
+        Choreographer.getInstance().postFrameCallback(TICK);
+    }
+
+    /** Asks SystemUI to work the places out again on every frame while the stack opens. */
+    private static final Choreographer.FrameCallback TICK = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            ViewGroup host = hostRef != null ? hostRef.get() : null;
+            // Nothing is drawing (the screen went off mid-way): finish here, or this would run forever.
+            if (animAt != 0 && (host == null || SystemClock.uptimeMillis() - animAt > OPEN_MS + 150)) {
+                prog = animTo;
+                animAt = 0;
+            }
+            if (host == null) return;
+            requestUpdate(host);
+            if (animAt != 0) Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
+
+    private static Method mRequestUpdate;
+
+    private static void requestUpdate(View host) {
+        try {
+            if (mRequestUpdate != null) {
+                mRequestUpdate.invoke(host);
+                return;
+            }
+        } catch (Throwable ignored) {
+        }
+        host.requestLayout();
+    }
+
+    private static boolean listening;
+
+    private static void newHost(final ViewGroup host) {
+        hostRef = new WeakReference<>(host);
+        mRequestUpdate = X.method(host.getClass(), "requestChildrenUpdate");
+        hookTouch(host);
+        if (listening) return;
+        listening = true;
+        // A setting changed: lay out again now, not at SystemUI's next own reason to.
+        Conf.onChange(() -> {
+            ViewGroup h = hostRef != null ? hostRef.get() : null;
+            if (h != null) requestUpdate(h);
+        });
+        // Locking closes the stack again, like iOS.
+        try {
+            Context app = host.getContext().getApplicationContext();
+            (app != null ? app : host.getContext()).registerReceiver(new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent i) {
+                    prog = 0f;
+                    animAt = 0;
+                }
+            }, new IntentFilter(Intent.ACTION_SCREEN_OFF), Context.RECEIVER_NOT_EXPORTED);
+        } catch (Throwable t) {
+            Report.error("lock screen-off listener", t);
+        }
+    }
+
+    // ------------------------------------------------------------------ taps
+
+    private static final Map<Class<?>, Boolean> TOUCH_HOOKED = new HashMap<>();
+    private static MotionEvent swapped;
+    private static int tap;                 // 0 none, 1 on the stack, 2 beside the opened list, 3 mid-flight
+    private static float downX, downY;
+    private static long downAt;
+
+    private static void hookTouch(ViewGroup host) {
+        if (TOUCH_HOOKED.put(host.getClass(), Boolean.TRUE) != null) return;
+        X.Hook h = new X.Hook() {
+            @Override
+            public boolean skip(Object self) {
+                return !live || hostRef == null || hostRef.get() != self;
+            }
+
+            @Override
+            public void before(X.Call c) {
+                if (c.args.length != 1 || !(c.args[0] instanceof MotionEvent)) return;
+                MotionEvent other = onTouch((View) c.self, (MotionEvent) c.args[0]);
+                if (other != null) {
+                    c.args[0] = other;
+                    swapped = other;
+                }
+            }
+
+            @Override
+            public void after(X.Call c) {
+                if (swapped != null) {
+                    swapped.recycle();
+                    swapped = null;
+                }
+            }
+        };
+        int n = X.hookAllUp(host.getClass(), "dispatchTouchEvent", h);
+        String how = host.getClass().getSimpleName() + ".dispatchTouchEvent";
+        if (n == 0) {
+            // The list has no dispatchTouchEvent of its own: the framework's, for this one view.
+            try {
+                if (X.hook(ViewGroup.class.getMethod("dispatchTouchEvent", MotionEvent.class), h)) {
+                    n = 1;
+                    how = "ViewGroup.dispatchTouchEvent";
+                }
+            } catch (Throwable t) {
+                Report.error("lock touch hook", t);
+            }
+        }
+        touchOk = n > 0;
+        Report.put("lock.touch", touchOk ? how : "not hooked: the stack can't be opened by a tap, so it stays a list");
+    }
+
+    /**
+     * A tap on the stack opens it; a tap beside the opened list closes it. Swipes pass through
+     * untouched (unlock, dismiss): only the lift of a plain tap is turned into a cancel, so the
+     * card under the finger doesn't open its app as well.
+     */
+    private static MotionEvent onTouch(View host, MotionEvent e) {
+        int a = e.getActionMasked();
+        if (a == MotionEvent.ACTION_DOWN) {
+            tap = 0;
+            View top = topRef != null ? topRef.get() : null;
+            if (top == null || top.getParent() != host) return null;
+            float dp = host.getResources().getDisplayMetrics().density;
+            float x = e.getX(), y = e.getY();
+            if (animAt != 0) {
+                tap = 3;
+            } else if (prog < 0.5f) {
+                if (y >= top.getY() && y <= top.getY() + topH && x >= top.getX() && x <= top.getX() + top.getWidth()) tap = 1;
+            } else if (y < top.getY() - 16 * dp || y > listBottom + 16 * dp) {
+                tap = 2;
+            }
+            downX = x;
+            downY = y;
+            downAt = e.getEventTime();
+            return null;
+        }
+        if (tap == 0) return null;
+        if (a == MotionEvent.ACTION_MOVE) {
+            float slop = ViewConfiguration.get(host.getContext()).getScaledTouchSlop();
+            if (Math.hypot(e.getX() - downX, e.getY() - downY) > slop) tap = 0;
+            return null;
+        }
+        if (a == MotionEvent.ACTION_UP) {
+            int t = tap;
+            tap = 0;
+            if (e.getEventTime() - downAt > 350) return null;      // a long press is HyperOS's
+            if (t == 2) {
+                open(false);
+                return null;
+            }
+            if (t == 1) open(true);
+            MotionEvent cancel = MotionEvent.obtain(e);
+            cancel.setAction(MotionEvent.ACTION_CANCEL);
+            return cancel;
+        }
+        if (a == MotionEvent.ACTION_CANCEL) tap = 0;
+        return null;
+    }
+
+    // ------------------------------------------------------------------ looking things up
+
+    /** One number of a row's target: getter and setter where the ROM has them (Android 14+), else the field. */
+    private static final class Num {
+        private Method get, set;
+        private Field f;
+
+        static Num of(Class<?> k, String name) {
+            Num n = new Num();
+            n.get = X.method(k, "get" + name);
+            n.set = X.method(k, "set" + name, float.class);
+            if (n.get == null || n.set == null || n.get.getReturnType() != float.class) {
+                n.get = n.set = null;
+                n.f = X.field(k, "m" + name);
+                if (n.f == null) n.f = X.field(k, Character.toLowerCase(name.charAt(0)) + name.substring(1));
+                if (n.f != null && n.f.getType() != float.class) n.f = null;
+            }
+            return n;
+        }
+
+        boolean ok() {
+            return set != null || f != null;
+        }
+
+        String how() {
+            return set != null ? set.getName() : f != null ? f.getName() : "missing";
+        }
+
+        float get(Object o) throws Exception {
+            return set != null ? (Float) get.invoke(o) : f.getFloat(o);
+        }
+
+        void set(Object o, float v) throws Exception {
+            if (set != null) set.invoke(o, v);
+            else f.setFloat(o, v);
+        }
+    }
+
+    /** What we read and write in a row's target state. */
+    private static final class Api {
+        Num y, alpha;
+        Field height, hidden, gone;
+    }
+
+    private static final Map<Class<?>, Api> APIS = new HashMap<>();
+
+    private static Api apiOf(Class<?> k) {
+        Api a = APIS.get(k);
+        if (a != null || APIS.containsKey(k)) return a;
+        a = new Api();
+        a.y = Num.of(k, "YTranslation");
+        a.alpha = Num.of(k, "Alpha");
+        a.height = typed(X.field(k, "height"), int.class);
+        a.hidden = typed(X.field(k, "hidden"), boolean.class);
+        a.gone = typed(X.field(k, "gone"), boolean.class);
+        Report.put("lock.state_api", k.getSimpleName() + ": place " + a.y.how() + ", alpha " + a.alpha.how()
+                + ", height " + (a.height != null ? "ok" : "missing") + ", hidden " + (a.hidden != null ? "ok" : "missing"));
+        if (!a.y.ok() || !a.alpha.ok()) {
+            // What this ROM's state does have, so the right names can go in.
+            try {
+                StringBuilder b = new StringBuilder();
+                for (Class<?> c = k; c != null && c != Object.class && b.length() < 360; c = c.getSuperclass()) {
+                    for (Field f : c.getDeclaredFields()) {
+                        if (f.getType() == float.class || f.getType() == int.class || f.getType() == boolean.class) {
+                            b.append(f.getName()).append(' ');
+                        }
+                    }
+                }
+                Report.put("lock.state_fields", b.toString());
+            } catch (Throwable t) {
+                Report.put("lock.state_fields", String.valueOf(t));
+            }
+            a = null;
+        }
+        APIS.put(k, a);
+        return a;
+    }
+
+    private static Field typed(Field f, Class<?> type) {
+        return f != null && f.getType() == type ? f : null;
+    }
+
+    private static boolean flag(Field f, Object o) throws IllegalAccessException {
+        return f != null && f.getBoolean(o);
+    }
+
+    private static final Map<Class<?>, Object> STATE_GETTER = new HashMap<>();
+
+    /** A child's target state object (ExpandableView.getViewState), or null when it has none. */
+    private static Object stateOf(View ch) {
+        Class<?> k = ch.getClass();
+        Object g = STATE_GETTER.get(k);
+        if (g == null) {
+            Method m = X.method(k, "getViewState");
+            Field f = m == null ? X.field(k, "mViewState") : null;
+            g = m != null ? m : f != null ? f : Boolean.FALSE;
+            STATE_GETTER.put(k, g);
+        }
+        try {
+            if (g instanceof Method) return ((Method) g).invoke(ch);
+            if (g instanceof Field) return ((Field) g).get(ch);
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static final Map<Class<?>, Boolean> ROW_CLASS = new HashMap<>();
+
+    private static boolean isRow(View v) {
+        Class<?> k = v.getClass();
+        Boolean is = ROW_CLASS.get(k);
+        if (is == null) {
+            is = false;
+            for (Class<?> c = k; c != null && !is && c != View.class; c = c.getSuperclass()) {
+                is = c.getName().endsWith("ExpandableNotificationRow");
+            }
+            ROW_CLASS.put(k, is);
+        }
+        return is;
+    }
+
+    private static final Map<Class<?>, Boolean> LIST_CLASS = new HashMap<>();
+
+    /** The notification list itself (NotificationStackScrollLayout or a ROM's own subclass). */
+    private static boolean isList(View v) {
+        Class<?> k = v.getClass();
+        Boolean is = LIST_CLASS.get(k);
+        if (is == null) {
+            is = false;
+            for (Class<?> c = k; c != null && !is && c != View.class; c = c.getSuperclass()) {
+                is = c.getName().contains("StackScroll");
+            }
+            LIST_CLASS.put(k, is);
+            if (!is) Report.put("lock.layout_host", "not the notification list: " + k.getName());
+        }
+        return is;
+    }
+
+    private static final Map<Class<?>, Field> HOST_FIELD = new HashMap<>();
+
+    /** The list view an algorithm lays out (AOSP: mHostView). */
+    private static ViewGroup hostOf(Object algo) throws IllegalAccessException {
+        if (algo == null) return null;
+        Class<?> k = algo.getClass();
+        Field f = HOST_FIELD.get(k);
+        if (f == null && !HOST_FIELD.containsKey(k)) {
+            f = X.field(k, "mHostView");
+            if (f != null && !ViewGroup.class.isAssignableFrom(f.getType())) f = null;
+            for (Class<?> c = k; c != null && f == null && c != Object.class; c = c.getSuperclass()) {
+                for (Field x : c.getDeclaredFields()) {
+                    if (!ViewGroup.class.isAssignableFrom(x.getType())) continue;
+                    x.setAccessible(true);
+                    f = x;
+                    break;
+                }
+            }
+            HOST_FIELD.put(k, f);
+            if (f == null) Report.put("lock.layout_host", "no list view in " + k.getName());
+        }
+        Object o = f != null ? f.get(algo) : null;
+        return o instanceof ViewGroup ? (ViewGroup) o : null;
+    }
+
+    // Lock screen or shade? (The shade pulled down over the lock screen is not the lock screen.)
+    private static Object kgHow;
+    private static boolean kgOnHost;
+
+    private static boolean onLockScreen(Object ambient, View host) throws Exception {
+        if (kgHow == null) resolveLockState(ambient, host);
+        Object target = kgOnHost ? host : ambient;
+        if (target == null) return false;
+        if (kgHow instanceof Method) return Boolean.TRUE.equals(((Method) kgHow).invoke(target));
+        if (kgHow instanceof Field) return ((Field) kgHow).getInt(target) == 1;    // StatusBarState.KEYGUARD
+        return false;
+    }
+
+    private static void resolveLockState(Object ambient, View host) {
+        Object[] targets = {ambient, host};
+        for (int i = 0; i < 2 && kgHow == null; i++) {
+            Object t = targets[i];
+            if (t == null) continue;
+            for (String name : new String[]{"isOnKeyguard", "onKeyguard"}) {
+                Method m = X.method(t.getClass(), name);
+                if (m != null && m.getReturnType() == boolean.class) {
+                    kgHow = m;
+                    break;
+                }
+            }
+            if (kgHow == null) {
+                Field f = typed(X.field(t.getClass(), "mStatusBarState"), int.class);
+                if (f != null) kgHow = f;
+            }
+            if (kgHow != null) kgOnHost = i == 1;
+        }
+        if (kgHow == null) {
+            kgHow = Boolean.FALSE;
+            Report.put("lock.state", "can't tell the lock screen from the shade ("
+                    + (ambient != null ? ambient.getClass().getName() : "no state") + "): layout left alone");
+        } else {
+            Report.put("lock.state", (kgOnHost ? "list." : "state.")
+                    + (kgHow instanceof Method ? ((Method) kgHow).getName() : ((Field) kgHow).getName()));
+        }
+    }
+
+    // ------------------------------------------------------------------ corner buttons
+
+    private static boolean buttonReported;
+
+    private static void buttons(ClassLoader cl) {
+        Class<?> area = X.cls(BOTTOM_AREA, cl);
+        if (area == null) {
+            Report.put("lock.buttons", "bottom area class not found");
+            return;
+        }
+        final Field left = X.field(area, "mLeftButton"), right = X.field(area, "mRightButton");
+        if (left == null && right == null) {
+            StringBuilder b = new StringBuilder("buttons not found; view fields: ");
+            try {
+                for (Field f : area.getDeclaredFields()) {
+                    if (View.class.isAssignableFrom(f.getType())) b.append(f.getName()).append(' ');
+                }
+            } catch (Throwable t) {
+                b.append(t);
+            }
+            Report.put("lock.buttons", b.toString());
+            return;
+        }
+        X.Hook h = new X.Hook() {
+            @Override
+            public boolean skip(Object self) {
+                return !Conf.master || !Conf.lockButtons;
+            }
+
+            @Override
+            public void after(X.Call c) {
+                glassButton(left, c.self);
+                glassButton(right, c.self);
+            }
+        };
+        int n = X.hookAll(area, "updateLeftIcon", h) + X.hookAll(area, "updateRightIcon", h);
+        Report.put("lock.buttons", n > 0 ? "watching (" + n + ")" : "updateLeftIcon / updateRightIcon not found");
+    }
+
+    private static void glassButton(Field f, Object area) {
+        try {
+            Object o = f != null ? f.get(area) : null;
+            if (!(o instanceof View)) return;
+            View v = (View) o;
+            Highlight.attachOnce(v, Highlight.LOCK);
+            if (!buttonReported && v.getWidth() > 0) {
+                buttonReported = true;
+                float dp = v.getResources().getDisplayMetrics().density;
+                Report.put("lock.button", v.getClass().getSimpleName() + " " + Math.round(v.getWidth() / dp) + "x"
+                        + Math.round(v.getHeight() / dp) + "dp, bg "
+                        + (v.getBackground() != null ? v.getBackground().getClass().getSimpleName() : "none"));
+            }
+        } catch (Throwable t) {
+            Report.error("lock button", t);
+        }
+    }
+
+    private LockHook() {
+    }
+}

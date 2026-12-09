@@ -526,7 +526,7 @@ public final class SettingsActivity extends Activity {
     }
 
     private void placesPage() {
-        LinearLayout c = card("Notifications and lock screen");
+        LinearLayout c = card("Notifications");
         c.addView(when(toggle("Notification cards", "Shade, heads-up and lock screen.", Prefs.NOTIF_ON, true), this::on));
         BooleanSupplier notif = () -> on() && b(Prefs.NOTIF_ON, true);
         c.addView(when(slider("Strength", null, Prefs.NOTIF_STRENGTH, Prefs.NOTIF_STRENGTH_DEF, 0, 100, ""), notif));
@@ -536,6 +536,22 @@ public final class SettingsActivity extends Activity {
                 "The group is one glass card with its notifications inside it."}), notif));
         c.addView(when(toggle("Line between them", "A soft line between the notifications inside the one card.",
                 Prefs.NOTIF_SEPARATOR, true), () -> on() && b(Prefs.NOTIF_ON, true) && i(Prefs.NOTIF_GROUP, Prefs.NOTIF_GROUP_DEF) == 1));
+
+        c = card("Lock screen");
+        c.addView(when(note("Where notifications sit"), this::on));
+        c.addView(when(choice(Prefs.LOCK_LAYOUT, Prefs.LOCK_LAYOUT_DEF, new String[]{"HyperOS", "List", "Stack"}, new String[]{
+                "Under the clock, as HyperOS places them.",
+                "Like iOS's list: the same notifications, resting on the bottom of the screen within reach of your thumb.",
+                "Like iOS's stack: only the newest card shows, with the edges of the others under it. Tap it to open the list; tap beside the list, or lock the phone, to close it. Needs liquid glass and separate cards; without them it is a list."}),
+                this::on));
+        c.addView(when(slider("Room at the bottom", "How much of the screen stays free under the notifications, for the torch, camera and fingerprint.",
+                Prefs.LOCK_BOTTOM, Prefs.LOCK_BOTTOM_DEF, 8, 35, "%"), () -> on() && i(Prefs.LOCK_LAYOUT, Prefs.LOCK_LAYOUT_DEF) != 0));
+        c.addView(when(toggle("Glass corner buttons", "Round glass behind the torch and camera buttons, like iOS.",
+                Prefs.LOCK_BUTTONS, true), this::on));
+
+        c = card("Power menu");
+        c.addView(when(toggle("Glass sliders", "The power menu's sliders become liquid glass. Uses the control center's strength.",
+                Prefs.POWER_ON, true), this::on));
 
         c = card("Control center");
         c.addView(when(toggle("Tiles, cards and sliders", "Every glass piece gets the lit edge, not just some.", Prefs.CC_ON, true), this::on));
@@ -550,8 +566,10 @@ public final class SettingsActivity extends Activity {
         c.addView(when(toggle("Folders", "Glass on folder icons and on a folder's panel when it is opened.", Prefs.FOLDER_ON, true), this::on));
         c.addView(when(toggle("Glass dock", "A floating glass bar behind the dock's icons, like iOS. HyperOS draws none of its own.",
                 Prefs.DOCK_ON, true), this::on));
+        c.addView(when(toggle("Recents clear button", "The round button under the recent apps becomes glass.",
+                Prefs.RECENTS_ON, true), this::on));
         c.addView(when(slider("Strength", null, Prefs.HOME_STRENGTH, Prefs.HOME_STRENGTH_DEF, 0, 100, ""),
-                () -> on() && (b(Prefs.FOLDER_ON, true) || b(Prefs.DOCK_ON, true))));
+                () -> on() && (b(Prefs.FOLDER_ON, true) || b(Prefs.DOCK_ON, true) || b(Prefs.RECENTS_ON, true))));
 
         c = card("App open and close");
         c.addView(when(toggle("Tune the motion", "Retunes HyperOS's own animation, so it costs nothing extra to draw.", Prefs.MOTION_ON, true), this::on));
@@ -665,6 +683,11 @@ public final class SettingsActivity extends Activity {
                 .putBoolean(Prefs.FOLDER_ON, true)
                 .putBoolean(Prefs.DOCK_ON, true)
                 .putInt(Prefs.HOME_STRENGTH, 75)
+                .putInt(Prefs.LOCK_LAYOUT, 2)                // the lock screen's stack at the bottom
+                .putInt(Prefs.LOCK_BOTTOM, Prefs.LOCK_BOTTOM_DEF)
+                .putBoolean(Prefs.LOCK_BUTTONS, true)
+                .putBoolean(Prefs.POWER_ON, true)
+                .putBoolean(Prefs.RECENTS_ON, true)
                 .apply();
         rebuild();
         toast("iOS look applied");

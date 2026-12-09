@@ -33,6 +33,11 @@ import java.util.WeakHashMap;
 final class Highlight {
     /** PANEL = an opened folder's panel (HyperOS draws none: ours wraps the folder's icons). */
     static final int CC = 0, FOLDER = 1, DOCK = 2, ISLAND = 3, PANEL = 4;
+    /**
+     * LOCK = a lock screen corner button (a circle around the icon, inside a bigger view),
+     * RECENT = the recents "clear all" button, POWER = a power menu slider's track.
+     */
+    static final int LOCK = 5, RECENT = 6, POWER = 7;
 
     private static final Map<View, Spec> TRACKED = new WeakHashMap<>();
     private static boolean listening;
@@ -83,6 +88,12 @@ final class Highlight {
         return TRACKED.containsKey(v);
     }
 
+    /** Glass was drawn under v on its last draw (so what v draws itself sits on glass now). */
+    static boolean onGlass(View v) {
+        Spec s = TRACKED.get(v);
+        return s != null && s.overlay != null && s.overlay.glassDrawn && Conf.glassOn() && enabled(s.kind);
+    }
+
     /**
      * For hooks that fire every frame (control center blend updates): set up a new view, but
      * leave one we already handle alone. Setting changes reach it through refreshAll().
@@ -106,12 +117,15 @@ final class Highlight {
             case PANEL: return Conf.folder;
             case DOCK: return Conf.dock;
             case ISLAND: return Conf.island;
+            case LOCK: return Conf.lockButtons;
+            case RECENT: return Conf.recents;
+            case POWER: return Conf.power;
             default: return false;
         }
     }
 
     static float strength(int kind) {
-        return kind == CC || kind == ISLAND ? Conf.ccK : Conf.homeK;
+        return kind == CC || kind == ISLAND || kind == LOCK || kind == POWER ? Conf.ccK : Conf.homeK;
     }
 
     /**
@@ -266,7 +280,10 @@ final class Highlight {
                 // native one is only used where there is no glass (glass off, or the island).
                 // The dock bar is a shape of our own inside the dock's view, so HyperOS's edge (which
                 // follows the view's own bounds) can't draw it.
-                boolean nat = on && kind != DOCK && kind != PANEL && Native.strokeWorks() && (!Conf.glassOn() || kind == ISLAND);
+                // (The newer pieces - lock buttons, recents button, power sliders - are shapes
+                // of our own too, or sit in windows where HyperOS's edge was never tried.)
+                boolean nat = on && kind != DOCK && kind != PANEL && kind < LOCK && Native.strokeWorks()
+                        && (!Conf.glassOn() || kind == ISLAND);
                 if (nat) {
                     nativeOn = Native.setStroke(v, Native.strokeParams(dp, strength(kind), Conf.strokeWidth, Tilt.angle(Conf.angle)));
                     nat = nativeOn;
@@ -493,7 +510,8 @@ final class Highlight {
             g.alpha = a;
             // Control center: a card with words on it gets the frosted, adaptive glass; a round
             // button or a slider stays clear. The dock and folders are always clear.
-            g.text = kind == CC && hasText(v);
+            // A power slider sits on a dimmed screen with white icons on it: frosted as well.
+            g.text = kind == POWER || (kind == CC && hasText(v));
             if (g.alpha <= 0.01f) {
                 glassDrawn = true;      // faded out with the plate: nothing to draw, and no rim either
             } else {
@@ -802,6 +820,16 @@ final class Highlight {
                 }
                 return Math.min(Math.min(box.width(), box.height()) * 0.2f, 36f * dp);
             }
+            if (kind == LOCK) {
+                // The button's view is much bigger than its icon: a circle around the middle,
+                // the size of iOS's lock screen buttons.
+                float d = Math.min(Math.min(v.getWidth(), v.getHeight()), 54f * dp);
+                float cx = v.getWidth() / 2f, cy = v.getHeight() / 2f;
+                box.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f);
+                return d / 2f;
+            }
+            // A round button, a slider's track: always a full pill, whatever the view's outline says.
+            if (kind == RECENT || kind == POWER) return Math.min(box.width(), box.height()) / 2f;
             float r = -1f;
             try {
                 ViewOutlineProvider op = v.getOutlineProvider();

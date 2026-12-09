@@ -59,6 +59,9 @@ final class NotifHook {
                 if (!cards()) return;
                 int role = role(v);
                 if ((role == CHILD_OPEN || role == GROUP_OPEN || role == GROUP_CLOSED) && Backdrop.ready(v)) c.setResult(null);
+                // The top card of the lock screen's stack: its card is ours too (it ends above
+                // the edges of the cards under it).
+                else if (role == SINGLE && lockEdges(v) > 0 && Backdrop.ready(v)) c.setResult(null);
             }
 
             @Override
@@ -190,7 +193,10 @@ final class NotifHook {
                 return;
             }
             if (role == SINGLE && rt > 0f) cardRadius = rt;      // what a card's corners are on this ROM
-            if (role == GROUP_CLOSED && Backdrop.ready(v) && stack(v, c, g, dp, top, bottom, w, rt, rb, k)) return;
+            if (role == GROUP_CLOSED && Backdrop.ready(v) && stack(v, c, g, dp, top, bottom, w, rt, rb, k, 2, -1f)) return;
+            // The lock screen's stack (LockHook): the newest card with the others' edges under it.
+            int lock = role == SINGLE ? lockEdges(v) : 0;
+            if (lock > 0 && Backdrop.ready(v) && stack(v, c, g, dp, top, bottom, w, rt, rb, k, lock, LockHook.amount())) return;
         }
         boolean child = inGroup(v);
         g.style = child ? 1 : 0;
@@ -352,26 +358,30 @@ final class NotifHook {
      * whether HyperOS lets a notification draw outside its own bounds.
      */
     private static boolean stack(View v, Canvas c, GlassLayer g, float dp, float top, float bottom, float w,
-                                 float rt, float rb, float k) {
+                                 float rt, float rb, float k, int count, float amount) {
         // The first try used 3 dp steps and faint, rimless glass: it drew, but was invisible
         // over the dark shade. These edges are real cards - lit edge, shadow - like iOS's.
         if (bottom - top < 58 * dp || w < 120 * dp) return false;
-        // The edges ease out over 200 ms when the group collapses, instead of snapping in.
-        long now = android.os.SystemClock.uptimeMillis();
-        Long at = STACK_AT.get(v);
-        if (at == null) {
-            at = now;
-            STACK_AT.put(v, at);
+        float p = 1f, eased = amount;
+        if (amount < 0f) {
+            // A group: the edges ease out over 200 ms when it collapses, instead of snapping in.
+            // (The lock screen's stack says how far out they are itself, frame by frame.)
+            long now = android.os.SystemClock.uptimeMillis();
+            Long at = STACK_AT.get(v);
+            if (at == null) {
+                at = now;
+                STACK_AT.put(v, at);
+            }
+            p = Math.min(1f, (now - at) / 200f);
+            eased = 1f - (1f - p) * (1f - p);
         }
-        float p = Math.min(1f, (now - at) / 200f);
-        float eased = 1f - (1f - p) * (1f - p);
         float step = 5f * dp * eased;
-        float cardBottom = bottom - 2f * step;
+        float cardBottom = bottom - count * step;
         if (step > 0.5f) {
             GlassLayer[] under = GlassLayer.extras(v);
             // Back to front. Only the bottom of each shows; it starts high enough to have its corners.
             float from = Math.max(top, cardBottom - 2f * rb - step);
-            for (int i = 1; i >= 0; i--) {
+            for (int i = count - 1; i >= 0; i--) {
                 float inset = (i + 1) * 10f * dp;
                 under[i].style = 0;             // a card of its own: lit edge and shadow included
                 under[i].text = true;
@@ -382,6 +392,12 @@ final class NotifHook {
         if (p < 1f) v.postInvalidateOnAnimation();
         g.style = 0;
         return g.draw(v, c, 0, top, w, cardBottom, rt, rb, k);
+    }
+
+    /** Card edges under this background's row on the lock screen (0 = not the stack's top). */
+    private static int lockEdges(View bg) {
+        Object row = bg.getParent();
+        return row instanceof View ? LockHook.under((View) row) : 0;
     }
 
     /** Groups are drawn as separate cards (the setting, and glass is on: the cards are glass). */

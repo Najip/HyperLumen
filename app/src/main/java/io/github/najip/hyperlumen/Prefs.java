@@ -79,6 +79,24 @@ public final class Prefs {
     // One card only: soft line between the notifications (on by default)
     public static final String NOTIF_SEPARATOR = "notif_separator";
 
+    // Lock screen: where the notifications sit.
+    //  0 = HyperOS: under the clock.
+    //  1 = iOS list: the same list, resting on the bottom of the screen.
+    //  2 = iOS stack: only the newest card shows, the others tucked under it; a tap opens the list.
+    public static final String LOCK_LAYOUT = "lock_layout";
+    public static final int LOCK_LAYOUT_DEF = 2;
+    // Share of the screen kept free under them (torch, camera, fingerprint), percent 8-35.
+    public static final String LOCK_BOTTOM = "lock_bottom";
+    public static final int LOCK_BOTTOM_DEF = 15;
+    // Round glass behind the lock screen's two corner buttons (torch, camera)
+    public static final String LOCK_BUTTONS = "lock_buttons";
+
+    // Power menu: glass sliders
+    public static final String POWER_ON = "power_on";
+
+    // Recents: glass "clear all" button
+    public static final String RECENTS_ON = "recents_on";
+
     // Detailed diagnostics: extra probes and a saved backdrop picture. Off = nothing extra runs.
     public static final String DEBUG = "debug";
 

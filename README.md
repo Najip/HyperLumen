@@ -12,7 +12,9 @@ Made for a Xiaomi 14T Pro, but it checks what the ROM supports at runtime and re
 | Notifications, heads-up, lock screen | Liquid glass cards with a lit rim (keeps grouped cards' corners) |
 | Control center | Liquid glass and HyperOS's highlight edge on every tile, card and slider |
 | Island | Optional lit edge |
-| Launcher | Highlight on folder icons, optional dock background |
+| Lock screen | Notifications rest on the bottom like iOS: a list, or a stack that opens with a tap. Round glass behind the torch and camera buttons |
+| Power menu | Liquid glass slider tracks |
+| Launcher | Glass folder icons and opened-folder panel, floating glass dock, glass "clear all" button in recents |
 | Launcher motion | Faster / bouncier app open and close (retunes HyperOS's own springs) |
 
 ### Quality tiers

@@ -42,6 +42,8 @@ public class Entry extends XposedModule {
                 common(ai);
                 safe("notifications", () -> NotifHook.install(cl, ai));
                 safe("panel frost", () -> PanelFrost.install(cl));
+                safe("lock screen", () -> LockHook.install(cl, ai));
+                safe("power menu", PowerHook::install);
                 safe("control center blend", CcHook::installFramework);
                 safe("plugin watcher", CcHook::watchPluginLoader);
                 safe("island", IslandHook::install);
@@ -60,6 +62,7 @@ public class Entry extends XposedModule {
                 common(ai);
                 safe("launcher", () -> HomeHook.install(cl, ai));
                 safe("motion", () -> MotionHook.install(cl, ai));
+                safe("recents", () -> RecentsHook.install(cl));
                 break;
             default:
                 break;

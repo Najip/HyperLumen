@@ -34,6 +34,9 @@ final class Conf {
     static volatile boolean gyroGravity = false, parallaxOn = true, parallaxFlip = false;
     static volatile int liveFps = 5;
     static volatile int notifGroup = Prefs.NOTIF_GROUP_DEF;
+    static volatile int lockLayout = Prefs.LOCK_LAYOUT_DEF;
+    static volatile float lockBottom = Prefs.LOCK_BOTTOM_DEF / 100f;
+    static volatile boolean lockButtons = true, power = true, recents = true;
     /** Detailed diagnostics: per-frame probes, periodic reports, the saved backdrop picture. */
     static volatile boolean debug = false;
     /** Goes up every time the settings are read, so draw code can tell "nothing changed" cheaply. */
@@ -96,6 +99,11 @@ final class Conf {
             island = p.getBoolean(Prefs.ISLAND_ON, true);
             notifSeparator = p.getBoolean(Prefs.NOTIF_SEPARATOR, true);
             notifGroup = clamp(p.getInt(Prefs.NOTIF_GROUP, Prefs.NOTIF_GROUP_DEF), 0, 1);
+            lockLayout = clamp(p.getInt(Prefs.LOCK_LAYOUT, Prefs.LOCK_LAYOUT_DEF), 0, 2);
+            lockBottom = clamp(p.getInt(Prefs.LOCK_BOTTOM, Prefs.LOCK_BOTTOM_DEF), 8, 35) / 100f;
+            lockButtons = p.getBoolean(Prefs.LOCK_BUTTONS, true);
+            power = p.getBoolean(Prefs.POWER_ON, true);
+            recents = p.getBoolean(Prefs.RECENTS_ON, true);
             glassTest = p.getBoolean(Prefs.GLASS_TEST, false);
             glassLive = p.getBoolean(Prefs.GLASS_LIVE, false);
             liveFps = clamp(p.getInt(Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF), 1, 240);
