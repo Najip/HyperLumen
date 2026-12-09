@@ -178,8 +178,70 @@ final class HideHook {
         Report.put("hide.carrier", b.toString().trim());
     }
 
+    // The same again without names: what calls itself a carrier text and is on screen at the top
+    // of the opened notification shade. (The header controller above is the control center's
+    // on some builds; the shade then has a carrier view of its own.) Clip bounds again: HyperOS
+    // sets these views' visibility itself whenever the SIM state changes.
+    private static final Map<View, Boolean> CARRIERS = new WeakHashMap<>();
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static boolean carrierPending;
+    private static int carrierScans;
+    private static final int[] AT = new int[2];
+
+    /** From NotifHook (main thread): the notification shade has just been pulled open. */
+    static void shadeOpened() {
+        if (!Conf.master || !Conf.hideCarrier || carrierPending || carrierScans >= 20) return;
+        // One that is still on screen is already hidden: nothing new to find.
+        for (View v : new ArrayList<>(CARRIERS.keySet())) if (v != null && v.isAttachedToWindow()) return;
+        carrierPending = true;
+        MAIN.postDelayed(() -> {
+            carrierPending = false;
+            try {
+                View root = Backdrop.panelRoot();
+                if (root == null || !root.isAttachedToWindow() || root.getWidth() <= 0 || Backdrop.onKeyguard(root)) return;
+                carrierScans++;
+                StringBuilder seen = new StringBuilder();
+                carriers(root, root, 0, new int[]{0}, seen);
+                if (seen.length() > 0) Report.put("hide.carrier_views", seen.toString().trim());
+                else if (CARRIERS.isEmpty()) Report.put("hide.carrier_views", "none on screen at the top of the shade");
+            } catch (Throwable t) {
+                Report.error("hide carrier scan", t);
+            }
+        }, 350);
+    }
+
+    private static void carriers(View root, View v, int depth, int[] count, StringBuilder seen) {
+        if (depth > 16 || ++count[0] > 3000 || v.getVisibility() != View.VISIBLE || v.getAlpha() < 0.5f) return;
+        String n = v.getClass().getSimpleName();
+        if (n.contains("CarrierText") && v.getWidth() > 0) {
+            v.getLocationInWindow(AT);
+            if (AT[1] + v.getHeight() / 2f < root.getHeight() * 0.3f && !CARRIERS.containsKey(v)) {
+                CARRIERS.put(v, Boolean.TRUE);
+                v.setClipBounds(NOTHING);
+                float dp = v.getResources().getDisplayMetrics().density;
+                String id = Probe.idName(v);
+                if (seen.length() < 300) {
+                    seen.append(n).append(id != null ? "#" + id : "").append(' ').append(Math.round(v.getWidth() / dp))
+                            .append('x').append(Math.round(v.getHeight() / dp)).append("; ");
+                }
+            }
+            return;
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup g = (android.view.ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) carriers(root, g.getChildAt(i), depth + 1, count, seen);
+        }
+    }
+
     private static void applyCarrier() {
         if (X.offMain()) return;
+        // The ones found by look: back when the switch goes off.
+        if (!(Conf.master && Conf.hideCarrier)) {
+            for (View v : new ArrayList<>(CARRIERS.keySet())) {
+                if (v != null && NOTHING.equals(v.getClipBounds())) v.setClipBounds(null);
+            }
+            CARRIERS.clear();
+        }
         try {
             Object header = headerRef != null ? headerRef.get() : null;
             Object o = header != null && carrierField != null ? carrierField.get(header) : null;

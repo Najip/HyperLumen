@@ -126,7 +126,10 @@ final class NotifHook {
                 // Live glass: the shade just finished opening, start refreshing from here.
                 if (!wasOpen && Backdrop.shadeOpen) {
                     Backdrop.liveKick();
-                    if (!X.offMain()) ClearHook.shadeOpened();      // its clear button, if not found yet
+                    if (!X.offMain()) {
+                        ClearHook.shadeOpened();        // its clear button, if not found yet
+                        HideHook.shadeOpened();         // its carrier name, if that is to be hidden
+                    }
                 }
                 lastExpand = now;
             }
