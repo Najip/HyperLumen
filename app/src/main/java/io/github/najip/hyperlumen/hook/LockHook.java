@@ -661,7 +661,7 @@ final class LockHook {
 
     private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
     private static WeakReference<Object> areaRef, algoRef;
-    private static Field fLeft, fRight, fLeftBox, fRightBox;
+    private static Field fLeft, fRight, fLeftBox, fRightBox, fAreaView;
     private static boolean contextDone;
     private static WeakReference<View> leftRef, rightRef;
     private static int scans;
@@ -678,6 +678,7 @@ final class LockHook {
         fRight = X.field(area, "mRightButton");
         // The boxes the buttons sit in, for a ROM that keeps only those.
         fLeftBox = X.field(area, "mLeftAffordanceViewLayout");
+        fAreaView = X.field(area, "mKeyguardBottomAreaView");
         fRightBox = X.field(area, "mRightAffordanceViewLayout");
         // What the class is made of on this ROM, for when a name has to change.
         StringBuilder views = new StringBuilder(), methods = new StringBuilder();
@@ -789,10 +790,44 @@ final class LockHook {
                 Report.put("lock.buttons", "glass on " + have + " button(s), from the bottom area's fields");
                 return;
             }
-            corners();
+            // Why not: what each field holds right now.
+            Report.put("lock.button_fields", area == null ? "no bottom area object caught yet"
+                    : "left " + state(fLeft, area) + "; right " + state(fRight, area) + "; left box " + state(fLeftBox, area)
+                    + "; area view " + state(fAreaView, area));
+            corners(area);
         } catch (Throwable t) {
             Report.error("lock buttons", t);
         }
+    }
+
+    private static String state(Field f, Object area) {
+        try {
+            Object o = f != null ? f.get(area) : null;
+            if (f == null) return "no field";
+            if (!(o instanceof View)) return "empty";
+            View v = (View) o;
+            float dp = v.getResources().getDisplayMetrics().density;
+            return v.getClass().getSimpleName() + " " + Math.round(v.getWidth() / dp) + "x" + Math.round(v.getHeight() / dp)
+                    + (v.isAttachedToWindow() ? "" : " detached") + (v.isShown() ? "" : " hidden");
+        } catch (Throwable t) {
+            return String.valueOf(t);
+        }
+    }
+
+    private static final java.util.Set<View> WAITING = java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+
+    /** A button not laid out yet: look again as soon as it is. */
+    private static void whenLaidOut(View v) {
+        if (!WAITING.add(v)) return;
+        v.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View x, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                if (r - l <= 0) return;
+                x.removeOnLayoutChangeListener(this);
+                WAITING.remove(x);
+                x.post(LockHook::checkButtons);
+            }
+        });
     }
 
     private static View glassButton(Field f, Field box, Object area) throws IllegalAccessException {
@@ -802,7 +837,10 @@ final class LockHook {
         if (!(o instanceof View)) o = b instanceof View ? firstImage((View) b, 0) : null;
         if (!(o instanceof View)) return null;
         View v = (View) o;
-        if (v.getWidth() <= 0) return null;         // not laid out yet: a later look gets it
+        if (v.getWidth() <= 0) {                     // not laid out yet: look again when it is
+            whenLaidOut(v);
+            return null;
+        }
         float dp = v.getResources().getDisplayMetrics().density;
         if (Math.min(v.getWidth(), v.getHeight()) < 44 * dp) {
             // An icon smaller than the circle: the glass goes on the box around it.
@@ -845,8 +883,23 @@ final class LockHook {
      * are written to Diagnostics, and the ones that are recognisably the buttons get the glass.
      * Only on the lock screen, and only a few times (it walks the whole window).
      */
-    private static void corners() throws IllegalAccessException {
+    private static void corners(Object area) throws IllegalAccessException {
         if (scans >= 4) return;
+        // The bottom area's own view first: the whole lock screen window is too big to walk.
+        Object av = area != null && fAreaView != null ? fAreaView.get(area) : null;
+        if (av instanceof View && ((View) av).isAttachedToWindow() && ((View) av).getWidth() > 0) {
+            View root = ((View) av).getRootView();
+            scans++;
+            float dp = root.getResources().getDisplayMetrics().density;
+            StringBuilder seen = new StringBuilder();
+            int[] count = {0, 0};
+            corner(root, (View) av, null, dp, 0, count, seen);
+            Report.put("lock.corner_views", "in the bottom area: " + (seen.length() > 0 ? seen.toString().trim() : "nothing small"));
+            if (count[1] > 0) {
+                Report.put("lock.buttons", "glass on " + count[1] + " button(s), found in the bottom area's view");
+                return;
+            }
+        }
         Object algo = algoRef != null ? algoRef.get() : null;
         ViewGroup list = hostRef != null ? hostRef.get() : null;
         if (list == null && algo != null) list = hostOf(algo);
@@ -866,7 +919,7 @@ final class LockHook {
     private static final int[] AT = new int[2];
 
     private static void corner(View root, View v, View list, float dp, int depth, int[] count, StringBuilder seen) {
-        if (depth > 16 || ++count[0] > 2500 || v == list || v.getVisibility() != View.VISIBLE) return;
+        if (depth > 24 || ++count[0] > 8000 || v == list || v.getVisibility() != View.VISIBLE) return;
         if (v instanceof ViewGroup && ((ViewGroup) v).getChildCount() > 0) {
             ViewGroup g = (ViewGroup) v;
             for (int i = 0; i < g.getChildCount(); i++) corner(root, g.getChildAt(i), list, dp, depth + 1, count, seen);
