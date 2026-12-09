@@ -472,7 +472,9 @@ final class Highlight {
                     float out = Math.min(1f, (now - panelCloseAt) / 240f);
                     out = 1f - (1f - out) * (1f - out);
                     box.inset(box.width() * 0.30f * out, box.height() * 0.30f * out);
-                    a = panelAlpha * (1f - out);
+                    // Not tied to the icons here: the launcher hides the grid's own icons the
+                    // moment the flight back starts, which made the panel vanish at once.
+                    a = 1f - out;
                     if (out < 1f) v.postInvalidateOnAnimation();
                 } else {
                     float bloom = panelOpenAt == 0 ? 1f : Math.min(1f, (now - panelOpenAt) / 300f);
@@ -481,7 +483,11 @@ final class Highlight {
                         box.inset(box.width() * 0.30f * (1f - bloom), box.height() * 0.30f * (1f - bloom));
                         v.postInvalidateOnAnimation();
                     }
-                    a = panelAlpha * bloom;
+                    // While the icons fly in, the grid's own icons are still hidden (the flying
+                    // ones are copies), so following their alpha kept the panel invisible until
+                    // they landed: that was the remaining delay. For the first 600 ms the bloom
+                    // alone decides; after that the panel follows the icons again.
+                    a = bloom * (now - panelOpenAt < 600 ? 1f : panelAlpha);
                 }
             }
             g.alpha = a;
