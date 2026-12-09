@@ -4,6 +4,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.Locale;
@@ -12,17 +13,22 @@ import java.util.Locale;
  * Power menu: liquid glass on its sliders.
  *
  * The menu is built by HyperOS's plugin, and ROMs change it (HyperElite's has three sliders
- * where stock has one), so nothing here names its classes. Instead every window SystemUI opens
- * is looked at once: the one that carries power menu views is the menu, and the tall, narrow
- * views in it are the slider tracks. They become glass pieces like any other (Highlight.POWER):
- * the glass goes under the track, and the track's own fill is thinned by the Clarity setting.
+ * where stock has one). So it is recognised as a window, not by its code: every window SystemUI
+ * opens is looked at just before it appears, and the one titled or built like the power menu
+ * (MiuiGlobalActionsDialog) is it. Its SliderView tracks become glass pieces like any other
+ * (Highlight.POWER): the glass goes under the track and crossfades with the track's own fill
+ * as the menu opens and closes. A menu with no SliderView gets its tracks picked by shape
+ * (tall, narrow) once it has been laid out.
  *
- * What was found is written to Diagnostics (power.*, with the menu's view tree), so a build
- * for a ROM whose menu is made differently can name the right views.
+ * What was found, and how long the glass took to appear, is written to Diagnostics (power.*).
  */
 final class PowerHook {
     private static boolean treeReported;
     private static final ArrayDeque<String> WINDOWS = new ArrayDeque<>();
+    /** The menu being opened right now, and when: for the timing lines in Diagnostics. */
+    private static WeakReference<View> menuRef;
+    private static long addedAt, glassAt;
+    private static int byClass;
 
     static void install() {
         try {
@@ -34,22 +40,84 @@ final class PowerHook {
                     return !Conf.master || !Conf.power || X.offMain();
                 }
 
+                // Before the window is on screen: its content is already built (a dialog fills
+                // itself before it shows). Asking for the picture and marking the tracks here,
+                // instead of after its first frames, is what lets the glass open with the menu.
+                @Override
+                public void before(X.Call c) {
+                    menuRef = null;
+                    if (!(c.args[0] instanceof View)) return;
+                    View root = (View) c.args[0];
+                    String title = title(c.args[1]);
+                    if (title != null && everyday(title)) return;
+                    if (!marker(title != null ? title.toLowerCase(Locale.ROOT) : "") && !hasPowerView(root, 0, new int[]{0})) return;
+                    menuRef = new WeakReference<>(root);
+                    addedAt = android.os.SystemClock.uptimeMillis();
+                    glassAt = 0;
+                    Backdrop.prepare(root, title);
+                    int[] found = {0};
+                    sliders(root, 0, found);
+                    byClass = found[0];
+                    Report.event("power: menu opening (" + byClass + " slider(s) by name)");
+                }
+
                 @Override
                 public void after(X.Call c) {
                     if (c.thrown != null || !(c.args[0] instanceof View)) return;
-                    String title = null;
-                    if (c.args[1] instanceof WindowManager.LayoutParams) {
-                        CharSequence t = ((WindowManager.LayoutParams) c.args[1]).getTitle();
-                        if (t != null) title = t.toString();
-                    }
+                    View root = (View) c.args[0];
+                    String title = title(c.args[1]);
                     if (title != null && everyday(title)) return;
-                    look((View) c.args[0], title, 0);
+                    boolean menu = menuRef != null && menuRef.get() == root;
+                    // No slider by name (another ROM's menu, or not the menu at all): by shape,
+                    // once the window has been laid out.
+                    if (!menu || byClass == 0) look(root, title, 0);
+                    if (menu) {
+                        Report.put("power.menu", (title != null ? title : "?") + ": " + byClass + " slider(s) found by name");
+                        if (!treeReported) describeLater(root);
+                    }
                 }
             });
             Report.put("power.watch", ok ? "ok" : "failed");
         } catch (Throwable t) {
             Report.error("power menu watch", t);
         }
+    }
+
+    /** From Highlight: a slider's glass was drawn. The first time after the menu opened is timed. */
+    static void glassDrawn() {
+        if (addedAt == 0 || glassAt != 0) return;
+        glassAt = android.os.SystemClock.uptimeMillis();
+        Report.put("power.glass_after", (glassAt - addedAt) + " ms after the menu was added");
+        Report.event("power: glass first drawn, +" + (glassAt - addedAt) + " ms");
+    }
+
+    private static String title(Object params) {
+        if (!(params instanceof WindowManager.LayoutParams)) return null;
+        CharSequence t = ((WindowManager.LayoutParams) params).getTitle();
+        return t != null ? t.toString() : null;
+    }
+
+    /** HyperOS's slider class, whatever package this ROM keeps it in. */
+    private static void sliders(View v, int depth, int[] found) {
+        if (depth > 12) return;
+        if (v.getClass().getSimpleName().equals("SliderView")) {
+            Highlight.attachOnce(v, Highlight.POWER);
+            found[0]++;
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) sliders(g.getChildAt(i), depth + 1, found);
+        }
+    }
+
+    /** The menu's view tree, once, after its opening animation (sizes are final then). */
+    private static void describeLater(final View root) {
+        treeReported = true;
+        root.postDelayed(() -> {
+            if (root.isAttachedToWindow() && root.getWidth() > 0) Probe.tree(root, "power.tree", 6);
+            else treeReported = false;
+        }, 900);
     }
 
     /** Windows that are there all day and are certainly not the power menu. */
@@ -90,11 +158,9 @@ final class PowerHook {
         int[] found = {0};
         StringBuilder sizes = new StringBuilder();
         tracks(root, dp, 0, found, sizes);
-        Report.put("power.menu", (title != null ? title : "?") + ": " + found[0] + " glass track(s) " + sizes.toString().trim());
-        if (!treeReported && root.getWidth() > 0) {
-            treeReported = true;
-            Probe.tree(root, "power.tree", 6);
-        }
+        Report.put("power.menu", (title != null ? title : "?") + ": " + found[0] + " track(s) found by shape "
+                + sizes.toString().trim());
+        if (!treeReported) describeLater(root);
         if (found[0] == 0 && attempt < 2) look(root, title, attempt + 1);
     }
 

@@ -35,9 +35,10 @@ final class Highlight {
     static final int CC = 0, FOLDER = 1, DOCK = 2, ISLAND = 3, PANEL = 4;
     /**
      * LOCK = a lock screen corner button (a circle around the icon, inside a bigger view),
-     * RECENT = the recents "clear all" button, POWER = a power menu slider's track.
+     * RECENT = the recents "clear all" button, POWER = a power menu slider's track,
+     * CLEAR = the notification shade's "clear all" button. (RECENT and CLEAR are DiscButtons.)
      */
-    static final int LOCK = 5, RECENT = 6, POWER = 7;
+    static final int LOCK = 5, RECENT = 6, POWER = 7, CLEAR = 8;
 
     private static final Map<View, Spec> TRACKED = new WeakHashMap<>();
     private static boolean listening;
@@ -67,9 +68,14 @@ final class Highlight {
         Spec s = TRACKED.get(v);
         RimDrawable o = s != null ? s.overlay : null;
         if (o != null) {
-            o.panelOpenAt = android.os.SystemClock.uptimeMillis();
+            long now = android.os.SystemClock.uptimeMillis();
+            // Several hooks tell us about the same opening (the tap, then openFolder twice):
+            // the first one is the start, the rest are the same event.
+            if (now - o.panelOpenAt < 250 && o.panelCloseAt == 0) return;
+            o.panelOpenAt = now;
             o.panelCloseAt = 0;
-            o.panelLastDraw = o.panelOpenAt;    // the gap check must not restart the bloom late
+            // Not "now": the first draw is recognised by its distance from the last one.
+            Report.event("folder: open signal");
             v.invalidate();
         }
     }
@@ -80,12 +86,19 @@ final class Highlight {
         RimDrawable o = s != null ? s.overlay : null;       // the panel animation lives there
         if (o != null && o.panelCloseAt == 0) {
             o.panelCloseAt = android.os.SystemClock.uptimeMillis();
+            Report.event("folder: close signal");
             v.invalidate();
         }
     }
 
     static boolean tracked(View v) {
         return TRACKED.containsKey(v);
+    }
+
+    /** v is one of ours and its kind is switched on. */
+    static boolean on(View v) {
+        Spec s = TRACKED.get(v);
+        return s != null && enabled(s.kind);
     }
 
     /** Glass was drawn under v on its last draw (so what v draws itself sits on glass now). */
@@ -120,11 +133,13 @@ final class Highlight {
             case LOCK: return Conf.lockButtons;
             case RECENT: return Conf.recents;
             case POWER: return Conf.power;
+            case CLEAR: return Conf.notifClear;
             default: return false;
         }
     }
 
     static float strength(int kind) {
+        if (kind == CLEAR) return Conf.notifK;
         return kind == CC || kind == ISLAND || kind == LOCK || kind == POWER ? Conf.ccK : Conf.homeK;
     }
 
@@ -389,15 +404,79 @@ final class Highlight {
             // (Light backgrounds as "on" states are a control center thing; a folder's panel is
             // light in light mode and still has to let the glass through.)
             if (bg == null || (kind == CC && light(bg) && !Conf.glassTest)) return;
+            if (kind == RECENT || kind == CLEAR) {
+                // A clear button's solid disc may be its background: it gets the same colour
+                // key as the button's own drawing (disc out, cross kept; see DiscButton), not a
+                // fade - a fade left a grey disc sitting on the glass.
+                ColorFilter key = DiscButton.backgroundKey(v);
+                if (key != null) {
+                    bgFilterSaved = bg.getColorFilter();
+                    bgFiltered = true;
+                    setFilterQuietly(bg, key);
+                    return;
+                }
+                // Colours that couldn't be told apart: thinned like any other piece's background.
+            }
+            float through = 0.75f * Conf.clarity;
+            // A power slider's track crossfades with its glass as the menu opens and closes.
+            if (kind == POWER) through *= GlassLayer.of(v).alpha;
             savedAlpha = bg.getAlpha();
-            setAlphaQuietly(bg, Conf.glassTest ? 0 : Math.round(savedAlpha * (1f - 0.75f * Conf.clarity)));
+            setAlphaQuietly(bg, Conf.glassTest ? 0 : Math.round(savedAlpha * (1f - through)));
         }
 
+        private ColorFilter bgFilterSaved;
+        private boolean bgFiltered;
+
         void restoreOwnBackground(View v) {
-            if (savedAlpha < 0) return;
             android.graphics.drawable.Drawable bg = v.getBackground();
+            if (bgFiltered) {
+                if (bg != null) setFilterQuietly(bg, bgFilterSaved);
+                bgFiltered = false;
+                bgFilterSaved = null;
+            }
+            if (savedAlpha < 0) return;
             if (bg != null) setAlphaQuietly(bg, savedAlpha);
             savedAlpha = -1;
+        }
+
+        // POWER: when this track's glass could first be drawn (0 = its picture isn't there yet),
+        // and the most visible the track has ever been: its alpha when the menu is fully open.
+        private long appearAt;
+        private float trackPeak;
+
+        /**
+         * How solid a power slider's glass is this frame.
+         *
+         * HyperOS fades the track in and out (it starts and ends at 16%). The glass is drawn
+         * inside the track, so it fades with it, but it is darker than HyperOS's pale fill: at
+         * a third of its strength it was still three dark blobs over the home screen in the
+         * menu's last frames. So measured against the most visible the track has been (its
+         * alpha when the menu is open), the glass goes faster than the track: none left when
+         * the track is down to 30% of that, all of it from 85% up. While the track is still on
+         * its way up to that for the first time, it is simply as solid as the track.
+         *
+         * And when its picture arrives a few frames into the opening (it is asked for before the
+         * menu shows), the glass takes 160 ms to come in instead of popping in over the track.
+         *
+         * The track's own fill goes the other way (fadeOwnBackground): a crossfade both times.
+         */
+        private float powerAlpha(View v) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (!Backdrop.ready(v)) {
+                appearAt = 0;
+                return 1f;          // the draw itself asks for the picture and draws nothing yet
+            }
+            // (Only a missing picture restarts this: a menu that sat still for a while and
+            // then redraws must not blink.)
+            if (appearAt == 0) appearAt = now;
+            float ramp = Math.min(1f, (now - appearAt) / 160f);
+            android.graphics.drawable.Drawable bg = v.getBackground();
+            float track = v.getAlpha() * (bg != null ? bg.getAlpha() / 255f : 1f);
+            trackPeak = Math.max(trackPeak, track);
+            float t = Math.max(0f, Math.min(1f, (track / Math.max(0.01f, trackPeak) - 0.3f) / 0.55f));
+            t = t * t * (3f - 2f * t);
+            if (ramp < 1f) v.postInvalidateOnAnimation();
+            return t * ramp;
         }
 
         /**
@@ -482,6 +561,9 @@ final class Highlight {
                 if (now - panelLastDraw > 300 && now - panelOpenAt > 500) {
                     panelOpenAt = now;
                     panelCloseAt = 0;
+                    Report.event("folder: panel drawn without an open signal");
+                } else if (now - panelLastDraw > 300) {
+                    Report.event("folder: panel's first draw, " + (now - panelOpenAt) + " ms after the open signal");
                 }
                 panelLastDraw = now;
                 if (panelCloseAt > 0) {
@@ -506,6 +588,8 @@ final class Highlight {
                     // alone decides; after that the panel follows the icons again.
                     a = bloom * (now - panelOpenAt < 600 ? 1f : panelAlpha);
                 }
+            } else if (kind == POWER) {
+                a = powerAlpha(v);
             }
             g.alpha = a;
             // Control center: a card with words on it gets the frosted, adaptive glass; a round
@@ -517,6 +601,7 @@ final class Highlight {
             } else {
                 glassDrawn = g.draw(v, c, box.left + sx, box.top + sy, box.right + sx, box.bottom + sy,
                         radius, radius, strength(kind));
+                if (glassDrawn && kind == POWER) PowerHook.glassDrawn();
             }
             if (isPlate) plate((ImageView) v, glassDrawn);
         }
@@ -771,6 +856,8 @@ final class Highlight {
             // glass to another (a slider frame to its track, which HyperOS squeezes to 94% while
             // dragging) must not draw a second outline either.
             if ((glassDrawn || delegated) && Conf.glassOn()) return;
+            // A power slider whose glass is still on its way: no bare outline flashing ahead of it.
+            if (kind == POWER && Conf.glassOn()) return;
             try {
                 float dp = v.getResources().getDisplayMetrics().density;
                 float radius = shape(v, dp);
@@ -828,8 +915,17 @@ final class Highlight {
                 box.set(cx - d / 2f, cy - d / 2f, cx + d / 2f, cy + d / 2f);
                 return d / 2f;
             }
-            // A round button, a slider's track: always a full pill, whatever the view's outline says.
-            if (kind == RECENT || kind == POWER) return Math.min(box.width(), box.height()) / 2f;
+            if (kind == RECENT || kind == CLEAR) {
+                // The view is a touch target far bigger than the disc drawn in it: the glass is
+                // the disc, measured from the button itself. Nothing until that is known.
+                if (!DiscButton.disc(v, box)) {
+                    box.setEmpty();
+                    return 0f;
+                }
+                return Math.min(box.width(), box.height()) / 2f;
+            }
+            // A slider's track: always a full pill, whatever the view's outline says.
+            if (kind == POWER) return Math.min(box.width(), box.height()) / 2f;
             float r = -1f;
             try {
                 ViewOutlineProvider op = v.getOutlineProvider();

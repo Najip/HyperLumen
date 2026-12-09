@@ -37,6 +37,7 @@ final class Conf {
     static volatile int lockLayout = Prefs.LOCK_LAYOUT_DEF;
     static volatile float lockBottom = Prefs.LOCK_BOTTOM_DEF / 100f;
     static volatile boolean lockButtons = true, power = true, recents = true;
+    static volatile boolean notifClear = true, hideRecentsClear = false, hideExpand = false, hideCarrier = false;
     /** Detailed diagnostics: per-frame probes, periodic reports, the saved backdrop picture. */
     static volatile boolean debug = false;
     /** Goes up every time the settings are read, so draw code can tell "nothing changed" cheaply. */
@@ -104,6 +105,10 @@ final class Conf {
             lockButtons = p.getBoolean(Prefs.LOCK_BUTTONS, true);
             power = p.getBoolean(Prefs.POWER_ON, true);
             recents = p.getBoolean(Prefs.RECENTS_ON, true);
+            notifClear = p.getBoolean(Prefs.NOTIF_CLEAR, true);
+            hideRecentsClear = p.getBoolean(Prefs.HIDE_RECENTS_CLEAR, false);
+            hideExpand = p.getBoolean(Prefs.HIDE_EXPAND, false);
+            hideCarrier = p.getBoolean(Prefs.HIDE_CARRIER, false);
             glassTest = p.getBoolean(Prefs.GLASS_TEST, false);
             glassLive = p.getBoolean(Prefs.GLASS_LIVE, false);
             liveFps = clamp(p.getInt(Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF), 1, 240);

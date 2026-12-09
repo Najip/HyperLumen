@@ -44,6 +44,7 @@ public class Entry extends XposedModule {
                 safe("panel frost", () -> PanelFrost.install(cl));
                 safe("lock screen", () -> LockHook.install(cl, ai));
                 safe("power menu", PowerHook::install);
+                safe("hide", () -> HideHook.installSystemUi(cl));
                 safe("control center blend", CcHook::installFramework);
                 safe("plugin watcher", CcHook::watchPluginLoader);
                 safe("island", IslandHook::install);
@@ -63,6 +64,7 @@ public class Entry extends XposedModule {
                 safe("launcher", () -> HomeHook.install(cl, ai));
                 safe("motion", () -> MotionHook.install(cl, ai));
                 safe("recents", () -> RecentsHook.install(cl));
+                safe("hide", () -> HideHook.installHome(cl));
                 break;
             default:
                 break;
@@ -85,6 +87,7 @@ public class Entry extends XposedModule {
                 public void after(X.Call c) {
                     Report.attach((Context) c.args[0]);
                     Backdrop.attach((Context) c.args[0], "systemui".equals(Report.proc));
+                    if ("systemui".equals(Report.proc)) LockHook.context((Context) c.args[0]);
                 }
             });
         } catch (Throwable t) {

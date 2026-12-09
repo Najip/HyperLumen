@@ -84,7 +84,9 @@ public final class SettingsActivity extends Activity {
     private LinearLayout page;                       // the page rows are being added to
     private LumenPreview preview;
     private SeekBar angleBar;
-    private TextView diag;
+    private TextView diag, diagSummary, diagToggle;
+    private ScrollView diagScroll;
+    private boolean diagOpen;
 
     /** Rows that only make sense in some state: dimmed and switched off otherwise. */
     private final ArrayList<View> depViews = new ArrayList<>();
@@ -536,6 +538,8 @@ public final class SettingsActivity extends Activity {
                 "The group is one glass card with its notifications inside it."}), notif));
         c.addView(when(toggle("Line between them", "A soft line between the notifications inside the one card.",
                 Prefs.NOTIF_SEPARATOR, true), () -> on() && b(Prefs.NOTIF_ON, true) && i(Prefs.NOTIF_GROUP, Prefs.NOTIF_GROUP_DEF) == 1));
+        c.addView(when(toggle("Glass clear button", "The round clear-all button under the notifications becomes glass. Uses the strength above.",
+                Prefs.NOTIF_CLEAR, true), this::on));
 
         c = card("Lock screen");
         c.addView(when(note("Where notifications sit"), this::on));
@@ -570,6 +574,15 @@ public final class SettingsActivity extends Activity {
                 Prefs.RECENTS_ON, true), this::on));
         c.addView(when(slider("Strength", null, Prefs.HOME_STRENGTH, Prefs.HOME_STRENGTH_DEF, 0, 100, ""),
                 () -> on() && (b(Prefs.FOLDER_ON, true) || b(Prefs.DOCK_ON, true) || b(Prefs.RECENTS_ON, true))));
+
+        c = card("Not in iOS");
+        c.addView(when(note("HyperOS shows these, iOS doesn't. Each switch only hides its piece; switch it off and the piece is back. The one-tap iOS look leaves them alone."), this::on));
+        c.addView(when(toggle("Hide the clear button in recents", "iOS's app switcher has none: apps are swiped away one by one.",
+                Prefs.HIDE_RECENTS_CLEAR, false), this::on));
+        c.addView(when(toggle("Hide the expand arrows on notifications", "The round arrow on every card. Tapping where it was, or swiping down on the card, still expands it.",
+                Prefs.HIDE_EXPAND, false), this::on));
+        c.addView(when(toggle("Hide the carrier name in the shade", "The carrier beside the date when you pull the shade down. It stays in the status bar and on the lock screen.",
+                Prefs.HIDE_CARRIER, false), this::on));
 
         c = card("App open and close");
         c.addView(when(toggle("Tune the motion", "Retunes HyperOS's own animation, so it costs nothing extra to draw.", Prefs.MOTION_ON, true), this::on));
@@ -616,13 +629,41 @@ public final class SettingsActivity extends Activity {
                 Prefs.DEBUG, false));
         c.addView(toggle("Test mode: clear windows", "Glass becomes a plain window onto what's behind (no blur, lens or colour), to check that it lines up.",
                 Prefs.GLASS_TEST, false));
+        // The report itself: one summary line that opens and closes it. Opened, it is a box
+        // of its own that scrolls inside the page, so a long report doesn't turn the page into
+        // an endless scroll with the buttons somewhere far below.
+        diagOpen = ui.getBoolean("diag_open", false);
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(px(14), px(12), px(14), px(12));
+        head.setBackground(ripple(cInset, 14));
+        diagSummary = text("", 13, false);
+        diagSummary.setTextColor(cMuted);
+        head.addView(diagSummary, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        diagToggle = text("", 13, true);
+        diagToggle.setTextColor(cAccent);
+        diagToggle.setPadding(px(12), 0, 0, 0);
+        head.addView(diagToggle);
+        head.setOnClickListener(v -> {
+            diagOpen = !diagOpen;
+            ui.edit().putBoolean("diag_open", diagOpen).apply();
+            showDiagnostics();
+        });
+        c.addView(head, topMargin(8));
+
         diag = text("", 12, false);
         diag.setTypeface(Typeface.MONOSPACE);
         diag.setTextIsSelectable(true);
         diag.setLineSpacing(px(2), 1f);
         diag.setPadding(px(12), px(12), px(12), px(12));
-        diag.setBackground(round(cInset, 14));
-        c.addView(diag, topMargin(8));
+        diagScroll = new CappedScrollView(this, px(340));
+        diagScroll.setNestedScrollingEnabled(true);       // scrolls itself first, then the page
+        diagScroll.setScrollbarFadingEnabled(false);      // the bar shows there is more
+        diagScroll.setBackground(round(cInset, 14));
+        diagScroll.setClipToOutline(true);
+        diagScroll.addView(diag, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        c.addView(diagScroll, topMargin(8));
         row = buttonRow();
         row.addView(button("Copy", false, v -> {
             ((ClipboardManager) getSystemService(CLIPBOARD_SERVICE))
@@ -688,6 +729,7 @@ public final class SettingsActivity extends Activity {
                 .putBoolean(Prefs.LOCK_BUTTONS, true)
                 .putBoolean(Prefs.POWER_ON, true)
                 .putBoolean(Prefs.RECENTS_ON, true)
+                .putBoolean(Prefs.NOTIF_CLEAR, true)
                 .apply();
         rebuild();
         toast("iOS look applied");
@@ -1174,8 +1216,44 @@ public final class SettingsActivity extends Activity {
         }).start();
     }
 
+    /**
+     * Closed, the report is its summary line plus any errors (those are what a report is usually
+     * about); opened, all of it, in a box that scrolls inside the page.
+     */
     private void showDiagnostics() {
-        if (diag != null) diag.setText(diagnostics());
+        if (diag == null) return;
+        String all = diagnostics();
+        String[] lines = all.split("\n");
+        int errors = 0;
+        StringBuilder errs = new StringBuilder();
+        for (String l : lines) {
+            if (!l.contains(".err.")) continue;
+            errors++;
+            errs.append(l).append('\n');
+        }
+        long upd = getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE).getLong("_updated", 0);
+        diagSummary.setText(lines.length + " lines, " + (errors == 0 ? "no errors" : errors == 1 ? "1 error" : errors + " errors")
+                + (upd == 0 ? "" : ", last report " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(upd))));
+        diagToggle.setText(diagOpen ? "Collapse" : "Expand");
+        String body = diagOpen ? all : errs.toString().trim();
+        // Only when it changed: setting the text again would jump a half-read report to its top.
+        if (!body.contentEquals(diag.getText())) diag.setText(body);
+        diagScroll.setVisibility(body.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    /** A scroll box as tall as its content up to a limit; beyond that it scrolls inside the page. */
+    private static final class CappedScrollView extends ScrollView {
+        private final int max;
+
+        CappedScrollView(android.content.Context c, int max) {
+            super(c);
+            this.max = max;
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST));
+        }
     }
 
     /** Writes the diagnostics to a text file in Download, so it can be attached instead of pasted. */
@@ -1217,12 +1295,56 @@ public final class SettingsActivity extends Activity {
         long upd = st.getLong("_updated", 0);
         sb.append("last report: ").append(upd == 0 ? "none yet (restart System UI / launcher)"
                 : DateFormat.getDateTimeInstance().format(new Date(upd))).append('\n');
+        sb.append("settings: ").append(settingsLine()).append('\n');
         Map<String, ?> all = new TreeMap<>(st.getAll());
+        // Errors first; then what each process found; then each process's timeline, one event
+        // a line (it arrives cut into pieces: logN).
+        StringBuilder errs = new StringBuilder(), rest = new StringBuilder();
+        Map<String, StringBuilder> logs = new TreeMap<>();
         for (Map.Entry<String, ?> e : all.entrySet()) {
-            if (e.getKey().startsWith("_")) continue;
-            sb.append(e.getKey()).append(" = ").append(e.getValue()).append('\n');
+            String k = e.getKey(), v = String.valueOf(e.getValue());
+            if (k.startsWith("_") || v.isEmpty()) continue;
+            int dot = k.indexOf('.');
+            if (dot > 0 && k.substring(dot + 1).matches("log\\d")) {
+                StringBuilder log = logs.get(k.substring(0, dot));
+                if (log == null) logs.put(k.substring(0, dot), log = new StringBuilder());
+                log.append(v);
+                continue;
+            }
+            (k.contains(".err.") ? errs : rest).append(k).append(" = ").append(v).append('\n');
+        }
+        sb.append(errs).append(rest);
+        for (Map.Entry<String, StringBuilder> l : logs.entrySet()) {
+            sb.append(l.getKey()).append(" timeline (newest last):\n");
+            for (String line : l.getValue().toString().split(" \\| ")) {
+                line = line.trim();
+                if (!line.isEmpty()) sb.append("  ").append(line).append('\n');
+            }
         }
         return sb.toString().trim();
+    }
+
+    /** The settings that differ from a fresh install, by their keys (never the update token). */
+    private String settingsLine() {
+        if (prefs == null) return "not connected";
+        StringBuilder b = new StringBuilder();
+        try {
+            Map<String, ?> set = prefs.getAll();
+            java.util.TreeSet<String> keys = new java.util.TreeSet<>();
+            for (java.lang.reflect.Field f : Prefs.class.getFields()) {
+                if (f.getType() != String.class || !java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
+                String n = f.getName();
+                if (n.equals("PKG") || n.equals("FILE") || n.equals("ACTION_STATUS")) continue;
+                keys.add((String) f.get(null));
+            }
+            for (String k : keys) {
+                Object v = set.get(k);
+                if (v != null) b.append(k).append('=').append(v).append(' ');
+            }
+        } catch (Throwable t) {
+            b.append(t);
+        }
+        return b.length() > 0 ? b.toString().trim() : "all defaults";
     }
 
     private static String prop(String key, String def) {

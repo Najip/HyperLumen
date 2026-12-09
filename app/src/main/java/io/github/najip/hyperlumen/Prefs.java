@@ -97,6 +97,14 @@ public final class Prefs {
     // Recents: glass "clear all" button
     public static final String RECENTS_ON = "recents_on";
 
+    // Notification shade: glass "clear all" button
+    public static final String NOTIF_CLEAR = "notif_clear";
+
+    // Things HyperOS shows that iOS doesn't. Each hides one; all off by default.
+    public static final String HIDE_RECENTS_CLEAR = "hide_recents_clear";  // recents: the clear-all button
+    public static final String HIDE_EXPAND = "hide_expand";                // notifications: the expand arrows
+    public static final String HIDE_CARRIER = "hide_carrier";              // shade header: the carrier name
+
     // Detailed diagnostics: extra probes and a saved backdrop picture. Off = nothing extra runs.
     public static final String DEBUG = "debug";
 

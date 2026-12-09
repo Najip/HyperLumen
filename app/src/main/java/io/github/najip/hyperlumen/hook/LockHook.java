@@ -95,6 +95,7 @@ final class LockHook {
         X.Hook h = new X.Hook() {
             @Override
             public boolean skip(Object self) {
+                if (algoRef == null) algoRef = new WeakReference<>(self);     // the way to the lock screen's window
                 if (Conf.master && Conf.lockLayout != 0 && fails <= 3) return false;
                 live = false;
                 return true;
@@ -138,6 +139,7 @@ final class LockHook {
             live = false;
             return;
         }
+        if (buttonsWanted()) checkButtons();     // they may not have existed at the earlier tries
         ROWS.clear();
         OTHERS.clear();
         ROW_STATES.clear();
@@ -426,10 +428,14 @@ final class LockHook {
             tap = 0;
             if (e.getEventTime() - downAt > 350) return null;      // a long press is HyperOS's
             if (t == 2) {
+                Report.event("lock: tap beside the list, stack closes");
                 open(false);
                 return null;
             }
-            if (t == 1) open(true);
+            if (t == 1) {
+                Report.event("lock: tap on the stack, it opens");
+                open(true);
+            }
             MotionEvent cancel = MotionEvent.obtain(e);
             cancel.setAction(MotionEvent.ACTION_CANCEL);
             return cancel;
@@ -643,60 +649,256 @@ final class LockHook {
     }
 
     // ------------------------------------------------------------------ corner buttons
+    //
+    // HyperOS keeps the two buttons in KeyguardBottomAreaInjector (mLeftButton, mRightButton,
+    // or just the boxes around them). The methods that refresh them are named differently from
+    // ROM to ROM (this HyperOS 3 has no updateLeftIcon), so no one method is relied on: the
+    // injector object is caught when it is created, and its fields are read a few times
+    // afterwards (they are filled in when the lock screen is built), again whenever the screen
+    // turns on, whenever the lock screen lays out, and after whichever known refresh methods
+    // this ROM does have. If the fields stay empty, the bottom corners of the lock screen are
+    // searched for the buttons themselves, and what is there is written to Diagnostics.
 
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+    private static WeakReference<Object> areaRef, algoRef;
+    private static Field fLeft, fRight, fLeftBox, fRightBox;
+    private static boolean contextDone;
+    private static WeakReference<View> leftRef, rightRef;
+    private static int scans;
+    private static long buttonsCheckedAt;
     private static boolean buttonReported;
 
     private static void buttons(ClassLoader cl) {
         Class<?> area = X.cls(BOTTOM_AREA, cl);
         if (area == null) {
-            Report.put("lock.buttons", "bottom area class not found");
+            Report.put("lock.buttons", "bottom area class not found: will search the lock screen's corners");
             return;
         }
-        final Field left = X.field(area, "mLeftButton"), right = X.field(area, "mRightButton");
-        if (left == null && right == null) {
-            StringBuilder b = new StringBuilder("buttons not found; view fields: ");
-            try {
-                for (Field f : area.getDeclaredFields()) {
-                    if (View.class.isAssignableFrom(f.getType())) b.append(f.getName()).append(' ');
+        fLeft = X.field(area, "mLeftButton");
+        fRight = X.field(area, "mRightButton");
+        // The boxes the buttons sit in, for a ROM that keeps only those.
+        fLeftBox = X.field(area, "mLeftAffordanceViewLayout");
+        fRightBox = X.field(area, "mRightAffordanceViewLayout");
+        // What the class is made of on this ROM, for when a name has to change.
+        StringBuilder views = new StringBuilder(), methods = new StringBuilder();
+        try {
+            for (Field f : area.getDeclaredFields()) {
+                try {
+                    if (View.class.isAssignableFrom(f.getType())) views.append(f.getName()).append(' ');
+                } catch (Throwable ignored) {
+                    // A field of a type this ROM doesn't ship.
                 }
-            } catch (Throwable t) {
-                b.append(t);
             }
-            Report.put("lock.buttons", b.toString());
-            return;
+        } catch (Throwable t) {
+            views.append(t);
         }
-        X.Hook h = new X.Hook() {
+        try {
+            for (Method m : area.getDeclaredMethods()) {
+                String n = m.getName();
+                if (n.indexOf('$') >= 0 || methods.indexOf(" " + n + " ") >= 0) continue;
+                methods.append(' ').append(n).append(' ');
+            }
+        } catch (Throwable t) {
+            methods.append(t);
+        }
+        Report.put("lock.area_views", views.toString().trim());
+        String all = methods.toString().replace("  ", " ").trim();
+        for (int i = 0, part = 1; i < all.length() && part <= 3; i += 380, part++) {
+            Report.put("lock.area_methods" + part, all.substring(i, Math.min(all.length(), i + 380)));
+        }
+        int ctors = 0;
+        try {
+            ctors = X.hookCtors(area, new X.Hook() {
+                @Override
+                public void after(X.Call c) {
+                    areaRef = new WeakReference<>(c.self);
+                    // The buttons are made a little later, with the lock screen's views.
+                    for (long delay : new long[]{1000, 3000, 8000, 20000}) MAIN.postDelayed(LockHook::checkButtons, delay);
+                }
+            });
+        } catch (Throwable t) {
+            Report.error("lock bottom area constructors", t);
+        }
+        // Whichever of the refresh methods this ROM has: each is one more moment to look.
+        X.Hook refreshed = new X.Hook() {
             @Override
             public boolean skip(Object self) {
-                return !Conf.master || !Conf.lockButtons;
+                return !Conf.master || !Conf.lockButtons || X.offMain();
             }
 
             @Override
             public void after(X.Call c) {
-                glassButton(left, c.self);
-                glassButton(right, c.self);
+                if (c.self != null && (areaRef == null || areaRef.get() != c.self)) areaRef = new WeakReference<>(c.self);
+                if (!alive(leftRef) || !alive(rightRef)) checkButtons();
             }
         };
-        int n = X.hookAll(area, "updateLeftIcon", h) + X.hookAll(area, "updateRightIcon", h);
-        Report.put("lock.buttons", n > 0 ? "watching (" + n + ")" : "updateLeftIcon / updateRightIcon not found");
+        int refresh = 0;
+        for (String name : new String[]{"updateIcons", "updateLeftIcon", "updateRightIcon",
+                "updateLeftAffordanceViewLayoutVisibility", "updateRightAffordanceViewLayoutVisibility",
+                "startButtonLayoutAnimate"}) {
+            refresh += X.hookAll(area, name, refreshed);
+        }
+        Report.put("lock.buttons", "waiting for the lock screen (fields " + (fLeft != null ? "left " : "")
+                + (fRight != null ? "right " : "") + (fLeftBox != null ? "left-box " : "") + (fRightBox != null ? "right-box " : "")
+                + "; " + ctors + " constructor and " + refresh + " refresh hook(s))");
     }
 
-    private static void glassButton(Field f, Object area) {
+    /** From Entry, with SystemUI's context: look again each time the screen comes on. */
+    static void context(Context ctx) {
+        if (contextDone || ctx == null) return;
+        contextDone = true;
         try {
-            Object o = f != null ? f.get(area) : null;
-            if (!(o instanceof View)) return;
-            View v = (View) o;
-            Highlight.attachOnce(v, Highlight.LOCK);
-            if (!buttonReported && v.getWidth() > 0) {
-                buttonReported = true;
-                float dp = v.getResources().getDisplayMetrics().density;
-                Report.put("lock.button", v.getClass().getSimpleName() + " " + Math.round(v.getWidth() / dp) + "x"
-                        + Math.round(v.getHeight() / dp) + "dp, bg "
-                        + (v.getBackground() != null ? v.getBackground().getClass().getSimpleName() : "none"));
-            }
+            ctx.registerReceiver(new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context c, Intent i) {
+                    MAIN.postDelayed(LockHook::checkButtons, 600);
+                }
+            }, new IntentFilter(Intent.ACTION_SCREEN_ON), Context.RECEIVER_NOT_EXPORTED);
         } catch (Throwable t) {
-            Report.error("lock button", t);
+            Report.error("lock screen-on listener", t);
         }
+        Conf.onChange(LockHook::checkButtons);
+    }
+
+    private static boolean buttonsWanted() {
+        if (!Conf.master || !Conf.lockButtons) return false;
+        if (alive(leftRef) && alive(rightRef)) return false;
+        long now = SystemClock.uptimeMillis();
+        if (now - buttonsCheckedAt < 1000) return false;
+        buttonsCheckedAt = now;
+        return true;
+    }
+
+    private static boolean alive(WeakReference<View> r) {
+        View v = r != null ? r.get() : null;
+        return v != null && v.isAttachedToWindow();
+    }
+
+    /** Main thread. Puts glass on whichever of the two buttons exists by now. */
+    static void checkButtons() {
+        if (!Conf.master || !Conf.lockButtons) return;
+        try {
+            Object area = areaRef != null ? areaRef.get() : null;
+            if (area != null) {
+                View l = glassButton(fLeft, fLeftBox, area), r = glassButton(fRight, fRightBox, area);
+                if (l != null) leftRef = new WeakReference<>(l);
+                if (r != null) rightRef = new WeakReference<>(r);
+            }
+            int have = (alive(leftRef) ? 1 : 0) + (alive(rightRef) ? 1 : 0);
+            if (have > 0) {
+                Report.put("lock.buttons", "glass on " + have + " button(s), from the bottom area's fields");
+                return;
+            }
+            corners();
+        } catch (Throwable t) {
+            Report.error("lock buttons", t);
+        }
+    }
+
+    private static View glassButton(Field f, Field box, Object area) throws IllegalAccessException {
+        Object o = f != null ? f.get(area) : null;
+        Object b = box != null ? box.get(area) : null;
+        // No button field (or it is empty): the picture inside the button's box.
+        if (!(o instanceof View)) o = b instanceof View ? firstImage((View) b, 0) : null;
+        if (!(o instanceof View)) return null;
+        View v = (View) o;
+        if (v.getWidth() <= 0) return null;         // not laid out yet: a later look gets it
+        float dp = v.getResources().getDisplayMetrics().density;
+        if (Math.min(v.getWidth(), v.getHeight()) < 44 * dp) {
+            // An icon smaller than the circle: the glass goes on the box around it.
+            View p = b instanceof View ? (View) b : v.getParent() instanceof View ? (View) v.getParent() : null;
+            if (p != null && Math.min(p.getWidth(), p.getHeight()) >= 44 * dp
+                    && Math.max(p.getWidth(), p.getHeight()) <= 160 * dp) v = p;
+        }
+        Highlight.attachOnce(v, Highlight.LOCK);
+        if (!buttonReported && v.getWidth() > 0) {
+            buttonReported = true;
+            Report.put("lock.button", describe(v));
+            Report.event("lock: glass on the corner buttons");
+        }
+        return v;
+    }
+
+    private static View firstImage(View v, int depth) {
+        if (v instanceof android.widget.ImageView) return v;
+        if (v instanceof ViewGroup && depth < 3) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                View f = firstImage(g.getChildAt(i), depth + 1);
+                if (f != null) return f;
+            }
+        }
+        return null;
+    }
+
+    private static String describe(View v) {
+        float dp = v.getResources().getDisplayMetrics().density;
+        String id = Probe.idName(v);
+        return v.getClass().getSimpleName() + (id != null ? "#" + id : "") + " " + Math.round(v.getWidth() / dp) + "x"
+                + Math.round(v.getHeight() / dp) + "dp, bg "
+                + (v.getBackground() != null ? v.getBackground().getClass().getSimpleName() : "none")
+                + ", in " + (v.getParent() != null ? v.getParent().getClass().getSimpleName() : "?");
+    }
+
+    /**
+     * The fields gave nothing: look at the lock screen itself. Small views in its bottom corners
+     * are written to Diagnostics, and the ones that are recognisably the buttons get the glass.
+     * Only on the lock screen, and only a few times (it walks the whole window).
+     */
+    private static void corners() throws IllegalAccessException {
+        if (scans >= 4) return;
+        Object algo = algoRef != null ? algoRef.get() : null;
+        ViewGroup list = hostRef != null ? hostRef.get() : null;
+        if (list == null && algo != null) list = hostOf(algo);
+        if (list == null || !list.isAttachedToWindow() || !Backdrop.onKeyguard(list)) return;
+        View root = list.getRootView();
+        if (root.getWidth() <= 0 || !root.isShown()) return;
+        scans++;
+        float dp = root.getResources().getDisplayMetrics().density;
+        StringBuilder seen = new StringBuilder();
+        int[] count = {0, 0};
+        corner(root, root, list, dp, 0, count, seen);
+        Report.put("lock.corner_views", seen.length() > 0 ? seen.toString().trim() : "nothing small in the bottom corners");
+        Report.put("lock.buttons", count[1] > 0 ? "glass on " + count[1] + " button(s), found in the lock screen's corners"
+                : "not found yet (fields empty; corner search " + scans + "/4, see lock.corner_views)");
+    }
+
+    private static final int[] AT = new int[2];
+
+    private static void corner(View root, View v, View list, float dp, int depth, int[] count, StringBuilder seen) {
+        if (depth > 16 || ++count[0] > 2500 || v == list || v.getVisibility() != View.VISIBLE) return;
+        if (v instanceof ViewGroup && ((ViewGroup) v).getChildCount() > 0) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) corner(root, g.getChildAt(i), list, dp, depth + 1, count, seen);
+            return;
+        }
+        int w = v.getWidth(), h = v.getHeight();
+        if (w < 20 * dp || h < 20 * dp || w > 150 * dp || h > 150 * dp) return;
+        v.getLocationInWindow(AT);
+        float cx = (AT[0] + w / 2f) / root.getWidth(), cy = (AT[1] + h / 2f) / root.getHeight();
+        if (cy < 0.84f || (cx > 0.3f && cx < 0.7f)) return;
+        String id = Probe.idName(v);
+        String what = (v.getClass().getName() + " " + id).toLowerCase(java.util.Locale.ROOT);
+        boolean button = v instanceof android.widget.ImageView && (what.contains("affordance") || what.contains("left")
+                || what.contains("right") || what.contains("start") || what.contains("end") || what.contains("camera")
+                || what.contains("flash") || what.contains("torch") || what.contains("shortcut"));
+        if (seen.length() < 360) {
+            seen.append(v.getClass().getSimpleName()).append(id != null ? "#" + id : "").append(' ')
+                    .append(Math.round(w / dp)).append('x').append(Math.round(h / dp)).append('@')
+                    .append(Math.round(cx * 100)).append(',').append(Math.round(cy * 100)).append("% a")
+                    .append(Math.round(v.getAlpha() * 100)).append(button ? " *" : "").append("; ");
+        }
+        if (!button) return;
+        // An icon smaller than the circle: the glass goes on the box around it, when that is small too.
+        View target = v;
+        if (Math.min(w, h) < 44 * dp && v.getParent() instanceof View) {
+            View p = (View) v.getParent();
+            if (p.getWidth() <= 150 * dp && p.getHeight() <= 150 * dp && Math.min(p.getWidth(), p.getHeight()) >= 44 * dp) target = p;
+        }
+        Highlight.attachOnce(target, Highlight.LOCK);
+        if (cx < 0.5f) leftRef = new WeakReference<>(target);
+        else rightRef = new WeakReference<>(target);
+        count[1]++;
     }
 
     private LockHook() {

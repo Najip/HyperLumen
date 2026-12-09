@@ -59,6 +59,9 @@ final class X {
     }
 
     static boolean hook(Executable m, final Hook h) {
+        // An interface's or abstract class's method has no code to hook (a search by name finds
+        // those too): not an error, just not it.
+        if (m == null || java.lang.reflect.Modifier.isAbstract(m.getModifiers())) return false;
         try {
             x.hook(m)
                     .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)

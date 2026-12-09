@@ -148,6 +148,24 @@ final class Backdrop {
      * panel already on screen, and replaced the good one.
      */
     private static void request(View root, boolean again) {
+        request(root, again, null);
+    }
+
+    /**
+     * A window that is about to be shown (it is not on screen yet): take its picture now, so its
+     * glass is there within its first frames. Asked at the window's first draw instead, the
+     * picture arrives about 100 ms into its opening animation and the glass pops in.
+     */
+    static void prepare(View root, String title) {
+        if (wallpaperMode || broken || root == null || !Conf.glassOn()) return;
+        if (onKeyguard(root)) return;          // the lock wallpaper is already there
+        STALE.remove(root);
+        TEX.remove(root);                      // whatever it showed last time is another screen
+        request(root, true, title != null ? title : "");
+    }
+
+    /** early = the window's title when it is not on screen yet (see prepare), else null. */
+    private static void request(View root, boolean again, String early) {
         if (inFlight) {
             if (!again && flightRoot != null && flightRoot.get() == root) return;
             for (WeakReference<View> r : PENDING) if (r.get() == root) return;
@@ -155,11 +173,17 @@ final class Backdrop {
             return;
         }
         final SurfaceControl own = surfaceOf(root);
-        if (own == null) return;          // without excluding ourselves we'd capture the glass itself
+        // Without leaving ourselves out we'd capture the glass itself - unless we aren't there yet.
+        if (own == null && early == null) return;
         inFlight = true;
         final WeakReference<View> rootRef = new WeakReference<>(root);
         flightRoot = rootRef;
-        final String[] names = skipNames(root);
+        String[] skip = skipNames(root);
+        if (early != null && early.length() > 0) {
+            skip = java.util.Arrays.copyOf(skip, skip.length + 1);
+            skip[skip.length - 1] = early + "#";
+        }
+        final String[] names = skip;
         final java.io.File cacheDir = root.getContext().getCacheDir();
         final int display = root.getDisplay() != null ? root.getDisplay().getDisplayId() : 0;
         final DisplayMetrics dm = root.getResources().getDisplayMetrics();
@@ -314,6 +338,11 @@ final class Backdrop {
     }
 
     private static WeakReference<View> lastPanel;
+
+    /** The shade / control center window's root view, once glass has been drawn in it; else null. */
+    static View panelRoot() {
+        return lastPanel != null ? lastPanel.get() : null;
+    }
 
     /**
      * HyperOS says a panel is starting to open (control center's blur ratio leaves 0, or the
@@ -815,7 +844,7 @@ final class Backdrop {
         resolveCapture();
         Object builder = builderNew.newInstance();
         bFrameScale.invoke(builder, frameScale);
-        bExclude.invoke(builder, (Object) new SurfaceControl[]{exclude});
+        bExclude.invoke(builder, (Object) (exclude != null ? new SurfaceControl[]{exclude} : new SurfaceControl[0]));
         if (bNames != null) bNames.invoke(builder, (Object) names);
         if (bMode != null) bMode.invoke(builder, 1);
         Object args = bBuild.invoke(builder);
