@@ -112,6 +112,12 @@ Versions count up by themselves: after `v0.0.1` is released, the next builds are
 `v0.0.2-canary-<commit>`, `v0.0.2-pre.1` and `v0.0.2`. To start a new line (say 0.1.0), change
 `baseVersion` in `app/build.gradle.kts`.
 
-Locally: `./gradlew assembleRelease` (Android SDK 35, JDK 17).
+Locally: `python3 .github/scripts/third_party.py prepare`, then `./gradlew assembleRelease`
+(Android SDK 35, JDK 17).
+
+Third-party source is not kept in this repository. Each build fetches the newest
+libxposed/service; if the app doesn't build with it, the build falls back to the last version
+that did, and every such version is saved on the **third-party** release
+(`third_party/libxposed-service/README.md` has the details).
 
 Updates install over each other: canary builds count up by time, so any newer push shows up in the app.

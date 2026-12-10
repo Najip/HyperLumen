@@ -11,6 +11,10 @@
 # (.github/scripts/version_code.sh), so any build installs over any earlier one. Release notes carry
 # "versionCode: N", which the updater compares with the installed app. Also checks the AGSL shaders.
 #
+# Third-party source (libxposed service) is fetched for each build, the newest upstream commit by default.
+# If the app doesn't build with it, the build is done again with the last version that did; every version a
+# build worked with is saved once on the "third-party" release (.github/scripts/third_party.py).
+#
 # Runner: my own PC (self-hosted) by default, a GitHub runner when the PC is offline, or busy
 # for longer than a GitHub runner would take (scripts/pick_runner.py). Pushes always prefer the
 # PC; a manual run has a box to untick for a GitHub runner.
@@ -86,6 +90,9 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
       apk: ${{ steps.ver.outputs.apk }}
       version_code: ${{ steps.ver.outputs.version_code }}
+      tp_asset: ${{ steps.tp.outputs.tp_asset }}
+      tp_short: ${{ steps.tp.outputs.tp_short }}
+      tp_note: ${{ steps.tp.outputs.tp_note }}
     env:
       SELF_HOSTED: ${{ needs.pick.outputs.runner == 'self-hosted' }}
     steps:
@@ -262,15 +269,46 @@ jobs:
             echo "No HL_KEYSTORE_B64 secret: debug signing"
           fi
 
+      # Not kept in this repository: the newest upstream commit, or the pinned one
+      # (third_party/libxposed-service/track). The last saved working version if upstream is unreachable.
+      - name: Third-party sources
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/third_party.py prepare
+
       - name: Build
         shell: bash
         env:
           HL_KEYSTORE_PASSWORD: ${{ secrets.HL_KEYSTORE_PASSWORD }}
           HL_KEY_ALIAS: ${{ secrets.HL_KEY_ALIAS }}
           HL_KEY_PASSWORD: ${{ secrets.HL_KEY_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleRelease
+          if ! ./gradlew --no-daemon assembleRelease; then
+            # Was it the third-party source? Once more with the last version that worked, if that
+            # is another one. If there is none, or that fails too, the failure is our own.
+            python3 .github/scripts/third_party.py fallback || exit 1
+            echo "::warning::The newest third-party source did not build. Building with the last working version instead."
+            ./gradlew --no-daemon assembleRelease
+          fi
+
+      # What this build worked with, packed: the publish job saves it if that version isn't saved yet.
+      - name: Pack the third-party source that built
+        id: tp
+        shell: bash
+        run: |
+          python3 .github/scripts/third_party.py snapshot "$RUNNER_TEMP/tp-out"
+          echo "TP_PATH=$(ls "$RUNNER_TEMP"/tp-out/*.tar.gz | head -n1)" >> "$GITHUB_ENV"
+
+      - name: Upload the third-party source
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.TP_PATH }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Remove signing key
         if: always()
@@ -311,11 +349,47 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Every third-party version a build worked with is kept, once, as a small archive on the
+      # "third-party" release: what the next build falls back to if a newer one doesn't build.
+      - name: Save the third-party version that built
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TP_ASSET: ${{ needs.build.outputs.tp_asset }}
+          TP_SHORT: ${{ needs.build.outputs.tp_short }}
+        run: |
+          set -euo pipefail
+          [[ -n "$TP_ASSET" ]] || { echo "nothing to save"; exit 0; }
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/third-party" --jq '.assets[].name' 2>/dev/null | grep -q -- "-$TP_SHORT\.tar\.gz$"; then
+            echo "$TP_SHORT is already saved"
+            exit 0
+          fi
+          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q ".artifacts[] | select(.name == \"$TP_ASSET\") | .id" | head -n1)
+          [[ -n "$id" ]] || { echo "::warning::artifact $TP_ASSET not found"; exit 0; }
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/tp.bin"
+          if gzip -t "$RUNNER_TEMP/tp.bin" 2>/dev/null; then
+            mv "$RUNNER_TEMP/tp.bin" "$RUNNER_TEMP/$TP_ASSET"
+          else
+            unzip -p "$RUNNER_TEMP/tp.bin" '*.tar.gz' > "$RUNNER_TEMP/$TP_ASSET"
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/third-party" >/dev/null 2>&1; then
+            # (A pre-release whose tag is not a version: the updater and the version scripts pass it by.
+            # Its tag sits on a commit that changed no workflow file; GitHub refuses the others.)
+            gh release create third-party --prerelease --latest=false --target "$(bash .github/scripts/safe_target.sh)" \
+              --title "Third-party sources that built" \
+              --notes "Not a build of HyperLumen. Each archive is a version of third-party source that a build worked with (libxposed-service-<date>-<commit>.tar.gz). The newest is what a build falls back to when a newer upstream version doesn't build. See third_party/libxposed-service/README.md."
+          fi
+          gh release upload third-party "$RUNNER_TEMP/$TP_ASSET" --clobber
+          echo "saved $TP_ASSET"
+
       - name: Publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TP_NOTE: ${{ needs.build.outputs.tp_note }}
           HL_MODE: ${{ needs.build.outputs.mode }}
           HL_TAG: ${{ needs.build.outputs.tag }}
           APK_NAME: ${{ needs.build.outputs.apk }}
@@ -339,6 +413,7 @@ jobs:
           # What the updater reads: the last three lines of every release's notes.
           footer() {
             echo
+            [[ -z "${TP_NOTE:-}" ]] || { echo "Third-party: $TP_NOTE"; echo; }
             echo "version: $HL_TAG"
             echo "versionCode: $HL_VERSION_CODE"
             echo "commit: $GITHUB_SHA"
@@ -355,8 +430,15 @@ jobs:
             # number (vX.Y.Z-canary-<commit>-b<run>), so building the same commit again never hits a name
             # that is already taken. The APK name and versionName keep vX.Y.Z-canary-<commit>.
             rel="${HL_TAG}-b${GITHUB_RUN_NUMBER}"
-            gh release create "$rel" "$APK_PATH" --prerelease --latest=false --target "$GITHUB_SHA" \
-              --title "HyperLumen canary $HL_TAG (build $GITHUB_RUN_NUMBER)" --notes-file "$notes"
+            if ! gh release create "$rel" "$APK_PATH" --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "HyperLumen canary $HL_TAG (build $GITHUB_RUN_NUMBER)" --notes-file "$notes"; then
+              # GitHub refuses a workflow's token a tag on a commit that changes a workflow file. The
+              # build is of that commit all the same (its notes say so): the tag goes on the newest
+              # commit before it that changed none.
+              echo "::warning::could not tag $GITHUB_SHA; tagging the newest commit that changed no workflow file instead"
+              gh release create "$rel" "$APK_PATH" --prerelease --latest=false --target "$(bash .github/scripts/safe_target.sh)" \
+                --title "HyperLumen canary $HL_TAG (build $GITHUB_RUN_NUMBER)" --notes-file "$notes"
+            fi
             # Only after the new one exists: delete the older canary releases and their tags.
             gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' \
               | { grep -E -- '-canary-' || true; } | { grep -vxF "$rel" || true; } \
