@@ -53,7 +53,7 @@ final class Updater {
 
     static final class Build {
         long code, assetId, size;       // code = versionCode from the release notes (0 = not stated)
-        String name, version, tag;      // APK file name, version (v0.2.1-canary-abc1234), release tag
+        String name, version, tag;      // APK file name, version (v0.0.1-canary-abc1234), release tag
         String sha;                     // "sha256:<hex>" as GitHub publishes it for the file, or ""
     }
 

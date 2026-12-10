@@ -2,10 +2,13 @@ plugins {
     id("com.android.application")
 }
 
-// The version line builds belong to (test build: updater progress). CI counts up from the newest release by itself (0.2.0 released ->
-// the next builds are 0.2.1), so this only needs changing to start a new line, e.g. "0.3.0".
+// The version line builds belong to. CI counts up from the newest release by itself (0.0.1 released ->
+// the next builds are 0.0.2), so this only needs changing to start a new line, e.g. "0.1.0".
 // Read by .github/scripts/base_version.sh: keep it on one line in exactly this form.
-val baseVersion = "0.2.0"
+//
+// Numbering was started again at 0.0.1 on 2026-12-10 (the builds before that were called 0.2.0). Only the name
+// went back: versionCode is time based and keeps going up, so every new build still installs over any older one.
+val baseVersion = "0.0.1"
 
 android {
     namespace = "io.github.najip.hyperlumen"
@@ -15,7 +18,7 @@ android {
         applicationId = "io.github.najip.hyperlumen"
         minSdk = 33          // AGSL RuntimeShader needs Android 13; HyperOS 3 is Android 15/16
         targetSdk = 35
-        // CI stamps these (a time-based code, "v0.2.0-canary-<commit>"); local builds use the defaults.
+        // CI stamps these (a time-based code, "v0.0.1-canary-<commit>"); local builds use the defaults.
         versionCode = System.getenv("HL_VERSION_CODE")?.toIntOrNull() ?: 2
         versionName = System.getenv("HL_VERSION_NAME") ?: "v$baseVersion-local"
         // HyperOS 3 phones are arm64; DexKit's native library is only shipped for that.

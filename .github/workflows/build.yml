@@ -2,8 +2,8 @@
 # (the app's updater reads them):
 #   canary   push to main -> rolling GitHub pre-release vX.Y.Z-canary-<commit>-b<run>, only the newest is kept
 #            APK hyperlumen-canary-vX.Y.Z-<commit>.apk
-#   pre      manual run "pre" (or a pushed tag with a dash, v0.2.0-pre.1) -> GitHub pre-release vX.Y.Z-pre.N
-#   release  manual run "release" (or a pushed tag v0.2.0) -> GitHub release vX.Y.Z, marked latest
+#   pre      manual run "pre" (or a pushed tag with a dash, v0.0.1-pre.1) -> GitHub pre-release vX.Y.Z-pre.N
+#   release  manual run "release" (or a pushed tag v0.0.1) -> GitHub release vX.Y.Z, marked latest
 # Every build is also uploaded as an artifact.
 #
 # vX.Y.Z is one patch above the newest full release, or baseVersion in app/build.gradle.kts when that is
@@ -42,7 +42,7 @@ on:
         default: ci
         options: [ci, pre, release]
       tag:
-        description: 'Tag (e.g. v0.3.0-pre.1 or v0.3.0). Blank = automatic'
+        description: 'Tag (e.g. v0.0.2-pre.1 or v0.0.2). Blank = automatic'
         type: string
         default: ''
       self_hosted:

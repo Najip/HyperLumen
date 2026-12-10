@@ -99,8 +99,8 @@ runner when the PC is offline or busy, and is published as the rolling **canary*
 run (**Actions → Build → Run workflow**) makes a pre-release or release, and has a box to untick
 for a GitHub runner. See the top of `.github/workflows/build.yml` for secrets.
 
-Versions count up by themselves: after `v0.2.0` is released, the next builds are
-`v0.2.1-canary-<commit>`, `v0.2.1-pre.1` and `v0.2.1`. To start a new line (say 0.3.0), change
+Versions count up by themselves: after `v0.0.1` is released, the next builds are
+`v0.0.2-canary-<commit>`, `v0.0.2-pre.1` and `v0.0.2`. To start a new line (say 0.1.0), change
 `baseVersion` in `app/build.gradle.kts`.
 
 Locally: `./gradlew assembleRelease` (Android SDK 35, JDK 17).
