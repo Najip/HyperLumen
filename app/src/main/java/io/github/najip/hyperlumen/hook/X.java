@@ -20,9 +20,52 @@ import io.github.libxposed.api.XposedInterface;
  * allocated, for hooks on methods that run very often (e.g. View.dispatchTouchEvent).
  *
  * A failing before/after is logged and ignored: the original method always behaves as stock.
+ * A hook that fails over and over is switched off altogether (see Breaker), and everything we
+ * hand to the system to run later goes through guard(): whatever goes wrong in our code, the
+ * app we live in (System UI, the launcher) must never crash or slow down because of it.
  */
 final class X {
     static XposedInterface x;
+
+    /**
+     * One hook's record of failures. A hook on a method that runs every frame, failing every
+     * time, would throw and catch thousands of exceptions a second (each costs far more than
+     * the hook itself) and leave its feature half-applied. So after 30 failures within 10
+     * seconds the hook is switched off for the rest of the process: the method runs as stock
+     * again, at full speed. A rare failure now and then never adds up to that.
+     */
+    private static final class Breaker {
+        private long since;
+        private int count;
+        volatile boolean off;
+
+        void failed(Executable m) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - since > 10_000) {
+                since = now;
+                count = 0;
+            }
+            if (++count < 30 || off) return;
+            off = true;
+            Report.error("hook switched off after repeated errors: " + m.getDeclaringClass().getSimpleName()
+                    + "." + m.getName(), new IllegalStateException("30 failures within 10 s"));
+        }
+    }
+
+    /**
+     * r, wrapped so that nothing it throws reaches the app we run in. For everything that is
+     * not called from inside a hook: posted work, listeners, frame and sensor callbacks. An
+     * exception there would otherwise end the whole process. Logged once per place.
+     */
+    static Runnable guard(final String where, final Runnable r) {
+        return () -> {
+            try {
+                r.run();
+            } catch (Throwable t) {
+                Report.error(where, t);
+            }
+        };
+    }
 
     /** One intercepted call. */
     static final class Call {
@@ -62,10 +105,12 @@ final class X {
         // An interface's or abstract class's method has no code to hook (a search by name finds
         // those too): not an error, just not it.
         if (m == null || java.lang.reflect.Modifier.isAbstract(m.getModifiers())) return false;
+        final Breaker breaker = new Breaker();
         try {
             x.hook(m)
                     .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
                     .intercept(chain -> {
+                        if (breaker.off) return chain.proceed();
                         try {
                             if (h.skip(chain.getThisObject())) return chain.proceed();
                         } catch (Throwable ignored) {
@@ -76,6 +121,7 @@ final class X {
                             h.before(c);
                         } catch (Throwable t) {
                             Report.error("before " + m.getName(), t);
+                            breaker.failed(m);
                             c.returnEarly = false;
                             c.result = null;
                             c.thrown = null;
@@ -93,6 +139,7 @@ final class X {
                             h.after(c);
                         } catch (Throwable t) {
                             Report.error("after " + m.getName(), t);
+                            breaker.failed(m);
                             c.result = keep;
                             c.thrown = keepT;
                         }

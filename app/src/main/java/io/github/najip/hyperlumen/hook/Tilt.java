@@ -102,18 +102,31 @@ final class Tilt implements SensorEventListener {
 
     private static void checkIdle() {
         if (!running) return;
-        long idle = SystemClock.uptimeMillis() - lastUse;
-        // Still drawn recently, or glass still on screen (a static open panel draws nothing).
-        if (idle >= IDLE_MS && screenOn() && GlassLayer.anyVisible()) {
-            lastUse = SystemClock.uptimeMillis();
-            idle = 0;
+        try {
+            long idle = SystemClock.uptimeMillis() - lastUse;
+            // Still drawn recently, or glass still on screen (a static open panel draws nothing).
+            if (idle >= IDLE_MS && screenOn() && GlassLayer.anyVisible()) {
+                lastUse = SystemClock.uptimeMillis();
+                idle = 0;
+            }
+            if (idle >= IDLE_MS || !enabled()) {
+                stop();
+                return;
+            }
+            MAIN.postDelayed(Tilt::checkIdle, IDLE_MS - idle + 50);
+        } catch (Throwable t) {
+            // Whatever it was, a sensor must never be left running because of it.
+            stop();
+            Report.error("tilt idle check", t);
         }
-        if (idle >= IDLE_MS || !enabled()) {
+    }
+
+    private static void stop() {
+        running = false;
+        try {
             sm.unregisterListener(INSTANCE);
-            running = false;
-            return;
+        } catch (Throwable ignored) {
         }
-        MAIN.postDelayed(Tilt::checkIdle, IDLE_MS - idle + 50);
     }
 
     private static Context app;
@@ -129,6 +142,18 @@ final class Tilt implements SensorEventListener {
 
     @Override
     public void onSensorChanged(SensorEvent e) {
+        // Called by the system some 60 times a second, on the app's main thread: an exception
+        // here would take the whole app down, so the sensor is given up instead.
+        try {
+            sensed(e);
+        } catch (Throwable t) {
+            unavailable = true;
+            stop();
+            Report.error("tilt sensor", t);
+        }
+    }
+
+    private void sensed(SensorEvent e) {
         SensorManager.getRotationMatrixFromVector(rot, e.values);
         SensorManager.getOrientation(rot, ori);
         // roll: left/right tilt, pitch: towards/away from you.

@@ -210,14 +210,18 @@ final class HomeHook {
     /** root = the layer an opened folder is shown in: put the panel on its FolderView. */
     private static void folderLayer(final View root) {
         lastCling = new java.lang.ref.WeakReference<>(root);
-        root.post(() -> attachPanel(root));
+        panelRef = null;
+        root.post(() -> attachPanel(root));         // (it catches whatever it throws)
+        // This listener hears every layout pass of the launcher's window, for as long as the
+        // launcher lives: all it may cost is the few field reads at the top of attachPanel.
         root.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
             @Override
             public void onGlobalLayout() {
                 attachPanel(root);              // in case FolderView arrives after inflate
-                if (treeReported || root.getWidth() <= 0 || !root.isShown()) return;
-                treeReported = true;
+                if (treeReported) return;
                 try {
+                    if (root.getWidth() <= 0 || !root.isShown()) return;
+                    treeReported = true;
                     StringBuilder b = new StringBuilder();
                     describe(root, 0, b);
                     // Diagnostics lines are short: send it in pieces.
@@ -231,10 +235,17 @@ final class HomeHook {
         });
     }
 
+    /** The FolderView that has the panel, while it is still part of its layer. */
+    private static java.lang.ref.WeakReference<View> panelRef;
+
     private static void attachPanel(View root) {
         try {
+            View had = panelRef != null ? panelRef.get() : null;
+            if (had != null && had.isAttachedToWindow() && had.getRootView() == root.getRootView()) return;
             View fv = byClassName(root, "FolderView", 0);
-            if (fv == null || Highlight.tracked(fv)) return;
+            if (fv == null) return;
+            panelRef = new java.lang.ref.WeakReference<>(fv);
+            if (Highlight.tracked(fv)) return;
             Highlight.attach(fv, Highlight.PANEL);
             if (!panelReported) {
                 panelReported = true;
@@ -247,6 +258,8 @@ final class HomeHook {
 
     /** The FolderView of the folder layer last seen, or null. */
     private static View panelView() {
+        View had = panelRef != null ? panelRef.get() : null;
+        if (had != null && had.isAttachedToWindow()) return had;
         View root = lastCling != null ? lastCling.get() : null;
         return root != null ? byClassName(root, "FolderView", 0) : null;
     }
@@ -267,7 +280,11 @@ final class HomeHook {
     /** The first view under v whose class (or a superclass) is named like simple, a few levels deep. */
     private static View byClassName(View v, String simple, int depth) {
         for (Class<?> c = v.getClass(); c != null && c != View.class; c = c.getSuperclass()) {
-            if (c.getSimpleName().equals(simple)) return v;
+            // (Not getSimpleName: that is worked out afresh on every call, and this is asked of
+            // every view of a layer. The name ends in ".FolderView" or "$FolderView".)
+            String n = c.getName();
+            int at = n.length() - simple.length();
+            if (at >= 0 && n.endsWith(simple) && (at == 0 || n.charAt(at - 1) == '.' || n.charAt(at - 1) == '$')) return v;
         }
         if (v instanceof ViewGroup && depth < 3) {
             ViewGroup g = (ViewGroup) v;

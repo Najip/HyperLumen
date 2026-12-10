@@ -57,7 +57,7 @@ final class CcHook {
                     if (X.offMain()) {
                         // Set from a background thread (a view being inflated there): our maps
                         // are main-thread only, so look at it from the main thread instead.
-                        MAIN.post(() -> consider(v));
+                        MAIN.post(X.guard("control center piece", () -> consider(v)));
                         return;
                     }
                     consider(v);                 // new control center piece? start tracking it
@@ -522,12 +522,9 @@ final class CcHook {
         if (v.getParent() == null) {
             // Not placed yet, so we can't tell whose it is. post() on an unattached view waits
             // until it is attached to a window.
-            v.post(new Runnable() {
-                @Override
-                public void run() {
-                    if (v.getParent() != null) consider(v);
-                }
-            });
+            v.post(X.guard("control center piece", () -> {
+                if (v.getParent() != null) consider(v);
+            }));
             return;
         }
         if (!isCc(v)) {

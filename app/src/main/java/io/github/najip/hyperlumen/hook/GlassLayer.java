@@ -185,7 +185,10 @@ final class GlassLayer {
     private static final Map<ViewTreeObserver, Boolean> WATCHED = new WeakHashMap<>();
     /** Root views of windows that have glass (for the window-hidden hook's fast check). */
     static final Map<View, Boolean> ROOTS = new WeakHashMap<>();
+    /** Glass is off for this process: its shader doesn't compile here, or drawing keeps failing. */
     private static volatile boolean broken;
+    /** Draws that failed in a row. One odd frame must not cost the whole process its glass. */
+    private static int drawFails;
 
     private RuntimeShader shader;
     private final Paint paint = new Paint();
@@ -270,18 +273,31 @@ final class GlassLayer {
      * Returns false when there is nothing to draw yet (no backdrop, or turned off).
      */
     boolean draw(View v, Canvas c, float l, float t, float r, float b, float rTop, float rBottom, float k) {
-        if (broken || !Conf.glassOn() || k <= 0f || !c.isHardwareAccelerated()) return false;
+        if (broken || dead || !Conf.glassOn() || k <= 0f || !c.isHardwareAccelerated()) return false;
         if (r - l < 4f || b - t < 4f) return false;
-        watch(v);
+        // (The view's window is asked for only when it changed: this runs for every piece drawn.)
+        ViewTreeObserver vto = v.getViewTreeObserver();
+        if (vto != watched) {
+            watched = vto;
+            watch(v, vto);
+        }
         Tilt.use(v.getContext());
         Backdrop.Tex tex = Backdrop.get(v);
         if (tex == null) return false;
-        try {
-            if (shader == null) {
+        if (shader == null) {
+            try {
                 shader = new RuntimeShader(GLASS_AGSL);
-                paint.setShader(shader);
-                uGen = -1;
+            } catch (Throwable e) {
+                broken = true;          // it won't compile the next time either
+                Report.error("glass shader", e);
+                return false;
             }
+            paint.setShader(shader);
+            uGen = -1;
+            java.util.Arrays.fill(sent, Float.NaN);
+            sentTint = false;
+        }
+        try {
             if (bound != tex || boundFrost != text) {
                 shader.setInputShader("bd", text ? tex.frost : tex.shader);
                 bound = tex;
@@ -305,18 +321,32 @@ final class GlassLayer {
             double a = Math.toRadians(Tilt.angle(Conf.angle));
             int tier = Conf.tier;
 
-            // Sent on every draw: where the piece is, the light, touch and tilt.
-            shader.setFloatUniform("mx", mv[0], mv[1], mv[2]);
-            shader.setFloatUniform("my", mv[3], mv[4], mv[5]);
-            shader.setFloatUniform("light", (float) -Math.cos(a), (float) Math.sin(a));
-            shader.setFloatUniform("press", press);
+            // What can differ from one draw to the next: where the piece is, the light, touch
+            // and tilt. Each is sent only when it did: a uniform is a call into native code with
+            // a name lookup, and it makes the shader rebuild itself for the draw. A piece that
+            // is redrawn in place (a new picture behind it, something animating next to it)
+            // sends nothing at all.
+            if (differs(0, mv[0], mv[1], mv[2])) shader.setFloatUniform("mx", mv[0], mv[1], mv[2]);
+            if (differs(3, mv[3], mv[4], mv[5])) shader.setFloatUniform("my", mv[3], mv[4], mv[5]);
+            float lx = (float) -Math.cos(a), ly = (float) Math.sin(a);
+            if (differs(6, lx, ly, 0f)) shader.setFloatUniform("light", lx, ly);
             // The glow under the finger: full on Premium, softer on Balanced.
-            shader.setFloatUniform("touch", gx, gy, tier >= 2 ? glow : glow * 0.55f);
-            shader.setFloatUniform("tint", ((tint >> 16) & 255) / 255f, ((tint >> 8) & 255) / 255f,
-                    (tint & 255) / 255f, (tint >>> 24) / 255f * 0.92f);
-            shader.setFloatUniform("tilt", Tilt.tiltX(), Tilt.tiltY());
+            float gl = tier >= 2 ? glow : glow * 0.55f;
+            if (differs(9, gx, gy, gl)) shader.setFloatUniform("touch", gx, gy, gl);
+            float tx = Tilt.tiltX(), ty = Tilt.tiltY();
             float flip = Conf.parallaxFlip ? -1f : 1f;
-            shader.setFloatUniform("ptilt", flip * Tilt.parX(), flip * Tilt.parY());
+            float px = flip * Tilt.parX(), py = flip * Tilt.parY();
+            if (differs(12, tx, ty, press)) {
+                shader.setFloatUniform("tilt", tx, ty);
+                shader.setFloatUniform("press", press);
+            }
+            if (differs(15, px, py, 0f)) shader.setFloatUniform("ptilt", px, py);
+            if (!sentTint || sentTintValue != tint) {
+                sentTint = true;
+                sentTintValue = tint;
+                shader.setFloatUniform("tint", ((tint >> 16) & 255) / 255f, ((tint >> 8) & 255) / 255f,
+                        (tint & 255) / 255f, (tint >>> 24) / 255f * 0.92f);
+            }
 
             // The rest only depends on the settings, the piece's size and shape, and day/night.
             // Each uniform is a call into native code with a name lookup, and a panel has dozens
@@ -377,12 +407,37 @@ final class GlassLayer {
             // Room for the shadow around the shape (clipped away where the view has none).
             float room = style != 1 && !Conf.glassTest ? 10f * dp : 0f;
             c.drawRect(l - room, t - room, r + room, b + room, paint);
+            drawFails = 0;
+            myFails = 0;
             return true;
         } catch (Throwable e) {
-            broken = true;
+            // Whatever was half sent is sent again in full on the next draw.
+            uGen = -1;
+            java.util.Arrays.fill(sent, Float.NaN);
+            sentTint = false;
+            // Three in a row on this piece: it goes without glass (the others keep theirs).
+            // Three in a row whoever drew: it is not about one piece, glass is off.
+            if (++myFails >= 3) dead = true;
+            if (++drawFails >= 3) broken = true;
             Report.error("glass draw", e);
             return false;
         }
+    }
+
+    private int myFails;
+    private boolean dead;
+
+    // The per-draw uniforms as this shader last got them, three numbers to a slot (NaN = never).
+    private final float[] sent = new float[18];
+    private boolean sentTint;
+    private int sentTintValue;
+
+    private boolean differs(int at, float a, float b, float c) {
+        if (sent[at] == a && sent[at + 1] == b && sent[at + 2] == c) return false;
+        sent[at] = a;
+        sent[at + 1] = b;
+        sent[at + 2] = c;
+        return true;
     }
 
     /** Matrix from v's drawing coordinates to backdrop texture pixels, into mv. */
@@ -500,19 +555,26 @@ final class GlassLayer {
 
     // ------------------------------------------------------------------ keeping it in place
 
+    /** The window (its tree observer) this layer last made sure is being watched. */
+    private ViewTreeObserver watched;
+
     /** Once per window: before each frame, redraw glass whose position changed by animation. */
-    private static void watch(View v) {
-        final ViewTreeObserver vto = v.getViewTreeObserver();
+    private static void watch(View v, final ViewTreeObserver vto) {
         if (!vto.isAlive() || WATCHED.containsKey(vto)) return;
         WATCHED.put(vto, Boolean.TRUE);
         ROOTS.put(v.getRootView(), Boolean.TRUE);
         final java.lang.ref.WeakReference<View> rootRef = new java.lang.ref.WeakReference<>(v.getRootView());
         vto.addOnPreDrawListener(() -> {
-            View root = rootRef.get();
-            if (root != null) {
-                checkMoved(root);
-                // Panels only: the island redraws often (timers) and never scrolls.
-                if (root.getHeight() > root.getResources().getDisplayMetrics().heightPixels * 0.3f) kick();
+            // Runs inside the app's own frame: nothing of ours may ever stop that frame.
+            try {
+                View root = rootRef.get();
+                if (root != null) {
+                    checkMoved(root);
+                    // Panels only: the island redraws often (timers) and never scrolls.
+                    if (root.getHeight() > root.getResources().getDisplayMetrics().heightPixels * 0.3f) kick();
+                }
+            } catch (Throwable t) {
+                Report.error("glass pre-draw", t);
             }
             return true;
         });
@@ -524,13 +586,16 @@ final class GlassLayer {
     private static final android.view.Choreographer.FrameCallback POLL = new android.view.Choreographer.FrameCallback() {
         @Override
         public void doFrame(long frameTimeNanos) {
-            boolean stop = android.os.SystemClock.uptimeMillis() - lastKick > 1500;
-            if (!stop) checkMoved(null);      // every glass window in one pass
-            if (stop) {
-                polling = false;
-                return;
+            try {
+                if (android.os.SystemClock.uptimeMillis() - lastKick <= 1500) {
+                    checkMoved(null);      // every glass window in one pass
+                    android.view.Choreographer.getInstance().postFrameCallback(this);
+                    return;
+                }
+            } catch (Throwable t) {
+                Report.error("glass follow", t);
             }
-            android.view.Choreographer.getInstance().postFrameCallback(this);
+            polling = false;        // quiet for a while, or something went wrong: the next kick starts it again
         }
     };
     private static boolean polling;
@@ -698,12 +763,18 @@ final class GlassLayer {
         // Nothing in the loop touches ALL, so the only way the walk can break is the map
         // dropping a collected view half-way; then this pass ends early and the next frame's
         // pass covers it.
+        // Cheapest tests first, each a field or two: most glass is not on screen at any one
+        // time (a closed panel's tiles, recycled rows), and walking up a view's parents - which
+        // is what "is it shown" and "where is it" both do - is kept for the pieces that are.
+        final android.os.IBinder window = root != null ? root.getWindowToken() : null;
         try {
             for (Map.Entry<View, GlassLayer> e : ALL.entrySet()) {
                 View v = e.getKey();
                 GlassLayer g = e.getValue();
                 if (v == null || g == null || !g.hasDrawn || g.bound == null || !v.isAttachedToWindow()) continue;
-                if ((root != null && v.getRootView() != root) || !v.isShown()) continue;
+                if (v.getWindowVisibility() != View.VISIBLE) continue;
+                if (root != null && (window != null ? v.getWindowToken() != window : v.getRootView() != root)) continue;
+                if (!v.isShown()) continue;
                 try {
                     g.mapping(v, g.bound);
                     for (int i = 0; i < 6; i++) {

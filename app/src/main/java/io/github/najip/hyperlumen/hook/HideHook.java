@@ -99,7 +99,7 @@ final class HideHook {
                 final View v = (View) c.self;
                 // Notifications are built on background threads: look at it once it is in a
                 // window (post() on an unattached view waits for that, and runs on its UI thread).
-                v.post(() -> arrow(v));
+                v.post(X.guard("hide arrow", () -> arrow(v)));
             }
         });
         Conf.onChange(() -> {

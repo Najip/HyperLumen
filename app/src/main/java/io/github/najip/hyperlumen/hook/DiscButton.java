@@ -165,7 +165,7 @@ final class DiscButton {
         long now = android.os.SystemClock.uptimeMillis();
         if (!sampling && !s.posted && now - s.sampledAt > 500) {
             s.posted = true;
-            v.post(() -> {
+            v.post(X.guard("button measure", () -> {
                 s.posted = false;
                 s.sampledAt = android.os.SystemClock.uptimeMillis();
                 try {
@@ -176,7 +176,7 @@ final class DiscButton {
                     if (++s.fails >= 3) plain(v, s, "can't be drawn for measuring");
                 }
                 v.invalidate();
-            });
+            }));
         }
         return false;
     }

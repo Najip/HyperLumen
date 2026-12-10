@@ -116,6 +116,12 @@ final class LockHook {
                     fails++;
                     live = false;
                     Report.error("lock layout", t);
+                } finally {
+                    // Only needed while arranging: not a way to keep removed rows alive.
+                    ROWS.clear();
+                    OTHERS.clear();
+                    ROW_STATES.clear();
+                    OTHER_STATES.clear();
                 }
             }
         };
@@ -130,6 +136,7 @@ final class LockHook {
     private static final ArrayList<View> ROWS = new ArrayList<>(), OTHERS = new ArrayList<>();
     private static final ArrayList<Object> ROW_STATES = new ArrayList<>(), OTHER_STATES = new ArrayList<>();
     private static int lastSig;
+    private static long rowsSaidAt;
 
     private static void arrange(Object algo, Object[] args) throws Exception {
         ViewGroup host = hostOf(algo);
@@ -224,10 +231,14 @@ final class LockHook {
         listBottom = anchor;
         if (stack && animAt != 0) redrawCard(top);       // its edges move every frame of the opening
 
-        if (animAt == 0) {
+        // In words when it changed, but not on every frame of one of HyperOS's own animations
+        // (the first card's place changes on each of them).
+        long now = SystemClock.uptimeMillis();
+        if (animAt == 0 && now - rowsSaidAt > 1500 && Report.on()) {
             int sig = n * 131 + Math.round(top0) * 7 + Math.round(anchor) + Conf.lockLayout * 100003 + (p > 0.5f ? 1 : 0);
             if (sig != lastSig) {
                 lastSig = sig;
+                rowsSaidAt = now;
                 Report.put("lock.rows", n + " cards, HyperOS put the first at " + pct(top0 + hostTop, screenH)
                         + "% of the screen; now at " + pct(closedY + (top0 + shift - closedY) * p + hostTop, screenH)
                         + "%, resting on " + pct(anchor + hostTop, screenH) + "%, "
@@ -288,15 +299,22 @@ final class LockHook {
     private static final Choreographer.FrameCallback TICK = new Choreographer.FrameCallback() {
         @Override
         public void doFrame(long frameTimeNanos) {
-            ViewGroup host = hostRef != null ? hostRef.get() : null;
-            // Nothing is drawing (the screen went off mid-way): finish here, or this would run forever.
-            if (animAt != 0 && (host == null || SystemClock.uptimeMillis() - animAt > OPEN_MS + 150)) {
+            try {
+                ViewGroup host = hostRef != null ? hostRef.get() : null;
+                // Nothing is drawing (the screen went off mid-way): finish here, or this would run forever.
+                if (animAt != 0 && (host == null || SystemClock.uptimeMillis() - animAt > OPEN_MS + 150)) {
+                    prog = animTo;
+                    animAt = 0;
+                }
+                if (host == null) return;
+                requestUpdate(host);
+                if (animAt != 0) Choreographer.getInstance().postFrameCallback(this);
+            } catch (Throwable t) {
+                // Runs inside System UI's own frame: end the animation rather than risk the frame.
                 prog = animTo;
                 animAt = 0;
+                Report.error("lock stack animation", t);
             }
-            if (host == null) return;
-            requestUpdate(host);
-            if (animAt != 0) Choreographer.getInstance().postFrameCallback(this);
         }
     };
 
@@ -752,7 +770,7 @@ final class LockHook {
             ctx.registerReceiver(new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context c, Intent i) {
-                    MAIN.postDelayed(LockHook::checkButtons, 600);
+                    MAIN.postDelayed(LockHook::checkButtons, 600);      // (it catches whatever it throws)
                 }
             }, new IntentFilter(Intent.ACTION_SCREEN_ON), Context.RECEIVER_NOT_EXPORTED);
         } catch (Throwable t) {
@@ -791,9 +809,11 @@ final class LockHook {
                 return;
             }
             // Why not: what each field holds right now.
-            Report.put("lock.button_fields", area == null ? "no bottom area object caught yet"
-                    : "left " + state(fLeft, area) + "; right " + state(fRight, area) + "; left box " + state(fLeftBox, area)
-                    + "; area view " + state(fAreaView, area));
+            if (Report.on()) {
+                Report.put("lock.button_fields", area == null ? "no bottom area object caught yet"
+                        : "left " + state(fLeft, area) + "; right " + state(fRight, area) + "; left box " + state(fLeftBox, area)
+                        + "; area view " + state(fAreaView, area));
+            }
             corners(area);
         } catch (Throwable t) {
             Report.error("lock buttons", t);

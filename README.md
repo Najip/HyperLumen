@@ -53,7 +53,10 @@ app also notices an update installed any other way and says which ones still nee
 - HyperOS's own highlight edge is used first (drawn by the system compositor).
 - The glass picture is taken at a fraction of the screen size and blurred on the GPU; it never
   goes through the CPU. An open panel that isn't moving isn't redrawn.
+- Live glass notices when nothing moves behind the panel: it then stops blurring and redrawing,
+  and takes a picture every 200 ms instead of as fast as it can, until something moves again.
 - The gyro runs only while glass is on screen.
+- Diagnostics are sent in one batch a second from a background thread, and only what changed.
 - Hooks use LSPosed's modern API; small HyperOS helpers that ART inlines are deoptimized
   so hooks aren't skipped.
 - If Xiaomi moves a class in a ROM update, DexKit finds it by its contents. The result (found
@@ -62,8 +65,12 @@ app also notices an update installed any other way and says which ones still nee
 ## If something doesn't work
 
 Open HyperLumen, then **System → Diagnostics → Save to Download**, and include the LSPosed log
-(filter `HyperLumen`). **Detailed diagnostics** on the same page collects more while it is on.
-Each feature turns itself off if its hook isn't found, so System UI keeps working as stock.
+(filter `HyperLumen`). **Detailed diagnostics** on the same page collects more while it is on,
+and switches itself off after 30 minutes. **Diagnostics logging** can be turned off altogether:
+errors and the build each app runs are then the only things still recorded.
+
+Each feature turns itself off if its hook isn't found, and a hook that keeps failing is switched
+off for good, so System UI and the launcher keep working as stock.
 
 ## Build
 

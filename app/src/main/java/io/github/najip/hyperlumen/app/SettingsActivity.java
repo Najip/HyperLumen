@@ -154,9 +154,27 @@ public final class SettingsActivity extends Activity {
     protected void onResume() {
         super.onResume();
         live = this;
+        if (detailedDiagnosticsOver()) rebuild();       // puts its switch back to off
         showDiagnostics();
         showUpdate();
         askToRestart();
+    }
+
+    /**
+     * Detailed diagnostics is on, but its time is up (or it was left on by a build from before
+     * it had one). The hooks stopped by themselves at that time: rebuild() then puts the switch
+     * back to off, so it shows what they are really doing.
+     */
+    private boolean detailedDiagnosticsOver() {
+        SharedPreferences p = App.prefs();
+        if (p == null) return false;
+        try {
+            if (!p.getBoolean(Prefs.DEBUG, false)) return false;
+            long left = p.getLong(Prefs.DEBUG_UNTIL, 0) - System.currentTimeMillis();
+            return left <= 0 || left > Prefs.DEBUG_MINUTES * 60_000L;
+        } catch (Throwable t) {
+            return true;        // stored as something else: off is the safe reading
+        }
     }
 
     /** (Re)draw the screen; the controls only reach System UI once LSPosed's service is connected. */
@@ -166,9 +184,12 @@ public final class SettingsActivity extends Activity {
         moduleActive = remote != null;
         // Until LSPosed connects, show the defaults from a local file (nothing reaches System UI).
         prefs = remote != null ? remote : getSharedPreferences("offline", MODE_PRIVATE);
+        boolean ended = detailedDiagnosticsOver();
+        if (ended) prefs.edit().putBoolean(Prefs.DEBUG, false).remove(Prefs.DEBUG_UNTIL).apply();
         int keepScroll = scroll != null ? scroll.getScrollY() : 0;
         build();
         if (keepScroll > 0) scroll.post(() -> scroll.scrollTo(0, keepScroll));
+        if (ended) toast("Detailed diagnostics switched itself off");
     }
 
     // ------------------------------------------------------------------------------- colours
@@ -635,8 +656,19 @@ public final class SettingsActivity extends Activity {
 
         c = card("Diagnostics");
         c.addView(note("What System UI and the launcher found on this ROM. If a feature does nothing, save this and send it along."));
-        c.addView(toggle("Detailed diagnostics", "Extra measurements and a saved copy of the picture behind the glass, for troubleshooting. Uses battery: turn it off when you're done.",
-                Prefs.DEBUG, false));
+        c.addView(toggle("Diagnostics logging", "System UI and the launcher report what they find to this page and to the LSPosed log. Off, they stay quiet: only errors and which build they run are still recorded.",
+                Prefs.LOG_ON, true));
+        // Measuring every frame and saving pictures costs battery, and this is a switch that
+        // gets forgotten: it carries the time it ends, and is put back to off after that.
+        c.addView(when(toggleRaw("Detailed diagnostics", "Extra measurements and a saved copy of the picture behind the glass, for troubleshooting. Uses battery, so it switches itself off after "
+                        + Prefs.DEBUG_MINUTES + " minutes.",
+                b(Prefs.DEBUG, false), on -> {
+                    SharedPreferences.Editor e = prefs.edit().putBoolean(Prefs.DEBUG, on);
+                    if (on) e.putLong(Prefs.DEBUG_UNTIL, System.currentTimeMillis() + Prefs.DEBUG_MINUTES * 60_000L);
+                    else e.remove(Prefs.DEBUG_UNTIL);
+                    e.apply();
+                    refresh();
+                }), () -> b(Prefs.LOG_ON, true)));
         c.addView(toggle("Test mode: clear windows", "Glass becomes a plain window onto what's behind (no blur, lens or colour), to check that it lines up.",
                 Prefs.GLASS_TEST, false));
         // The report itself: one summary line that opens and closes it. Opened, it is a box
@@ -1570,7 +1602,8 @@ public final class SettingsActivity extends Activity {
             errs.append(l).append('\n');
         }
         long upd = getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE).getLong("_updated", 0);
-        diagSummary.setText(lines.length + " lines, " + (errors == 0 ? "no errors" : errors == 1 ? "1 error" : errors + " errors")
+        diagSummary.setText((prefs != null && !b(Prefs.LOG_ON, true) ? "Logging is off. " : "")
+                + lines.length + " lines, " + (errors == 0 ? "no errors" : errors == 1 ? "1 error" : errors + " errors")
                 + (upd == 0 ? "" : ", last report " + DateFormat.getTimeInstance(DateFormat.SHORT).format(new Date(upd))));
         diagToggle.setText(diagOpen ? "Collapse" : "Expand");
         String body = diagOpen ? all : errs.toString().trim();
@@ -1680,7 +1713,7 @@ public final class SettingsActivity extends Activity {
             for (java.lang.reflect.Field f : Prefs.class.getFields()) {
                 if (f.getType() != String.class || !java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
                 String n = f.getName();
-                if (n.equals("PKG") || n.equals("FILE") || n.equals("ACTION_STATUS")) continue;
+                if (n.equals("PKG") || n.equals("FILE") || n.equals("ACTION_STATUS") || n.equals("DEBUG_UNTIL")) continue;
                 keys.add((String) f.get(null));
             }
             for (String k : keys) {

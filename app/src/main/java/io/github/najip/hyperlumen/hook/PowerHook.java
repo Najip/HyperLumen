@@ -114,10 +114,10 @@ final class PowerHook {
     /** The menu's view tree, once, after its opening animation (sizes are final then). */
     private static void describeLater(final View root) {
         treeReported = true;
-        root.postDelayed(() -> {
+        root.postDelayed(X.guard("power menu tree", () -> {
             if (root.isAttachedToWindow() && root.getWidth() > 0) Probe.tree(root, "power.tree", 6);
             else treeReported = false;
-        }, 900);
+        }), 900);
     }
 
     /** Windows that are there all day and are certainly not the power menu. */

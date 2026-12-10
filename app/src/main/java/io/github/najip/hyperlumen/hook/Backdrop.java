@@ -93,6 +93,9 @@ final class Backdrop {
     private static final java.util.ArrayList<WeakReference<View>> PENDING = new java.util.ArrayList<>();
     private static int fails;
     private static boolean broken, reported;
+    private static long brokenAt;
+    /** Goes up whenever a window's picture is dropped: the worker's comparisons start afresh. */
+    private static volatile int epoch;
 
     private static boolean wallListening;
 
@@ -106,13 +109,13 @@ final class Backdrop {
             Tex lock = slot(LOCK, host.getContext());
             if (lock != null) return lock;
         }
-        if (broken) return null;
+        if (off()) return null;
         View root = host.getRootView();
         if (root == null) return null;
         Tex t = TEX.get(root);
         if (STALE.remove(root) != null) {
             // The window was hidden and shown again: whatever we had may be another app.
-            TEX.remove(root);
+            drop(root);
             request(root, false);
             return null;
         }
@@ -136,7 +139,25 @@ final class Backdrop {
     /** Window visibility changed (see GlassLayer): a hidden window's picture is stale. */
     static void windowHidden(View root) {
         STALE.put(root, Boolean.TRUE);
-        TEX.remove(root);                 // free it; the panel is gone
+        drop(root);                       // free it; the panel is gone
+    }
+
+    private static void drop(View root) {
+        TEX.remove(root);
+        epoch++;
+    }
+
+    /**
+     * Taking pictures failed five times in a row and was switched off. It may have been a
+     * passing state (the first seconds after boot, a locked-down screen), so a minute later one
+     * more try is allowed; if that fails too, it is off for another minute.
+     */
+    private static boolean off() {
+        if (!broken) return false;
+        if (SystemClock.uptimeMillis() - brokenAt < 60_000) return true;
+        broken = false;
+        fails = 4;
+        return false;
     }
 
     /**
@@ -148,7 +169,7 @@ final class Backdrop {
      * panel already on screen, and replaced the good one.
      */
     private static void request(View root, boolean again) {
-        request(root, again, null);
+        request(root, again, null, false);
     }
 
     /**
@@ -157,15 +178,19 @@ final class Backdrop {
      * picture arrives about 100 ms into its opening animation and the glass pops in.
      */
     static void prepare(View root, String title) {
-        if (wallpaperMode || broken || root == null || !Conf.glassOn()) return;
+        if (wallpaperMode || root == null || !Conf.glassOn() || off()) return;
         if (onKeyguard(root)) return;          // the lock wallpaper is already there
         STALE.remove(root);
-        TEX.remove(root);                      // whatever it showed last time is another screen
-        request(root, true, title != null ? title : "");
+        drop(root);                            // whatever it showed last time is another screen
+        stillRun = 0;
+        request(root, true, title != null ? title : "", false);
     }
 
-    /** early = the window's title when it is not on screen yet (see prepare), else null. */
-    private static void request(View root, boolean again, String early) {
+    /**
+     * early = the window's title when it is not on screen yet (see prepare), else null.
+     * live = one of live glass's repeated pictures (see "a still background" below).
+     */
+    private static void request(View root, boolean again, String early, boolean live) {
         if (inFlight) {
             if (!again && flightRoot != null && flightRoot.get() == root) return;
             for (WeakReference<View> r : PENDING) if (r.get() == root) return;
@@ -184,51 +209,78 @@ final class Backdrop {
             skip[skip.length - 1] = early + "#";
         }
         final String[] names = skip;
-        final java.io.File cacheDir = root.getContext().getCacheDir();
+        // Only troubleshooting writes a file (asking for the folder looks at the disk).
+        final java.io.File cacheDir = Conf.debug || Conf.glassTest ? root.getContext().getCacheDir() : null;
         final int display = root.getDisplay() != null ? root.getDisplay().getDisplayId() : 0;
         final DisplayMetrics dm = root.getResources().getDisplayMetrics();
         final float frame = Conf.resolution;
         final float blurPx = blurDp() * dm.density * frame;
         final float frostPx = frostDp() * dm.density * frame;
+        // Still background: every live picture is compared. Otherwise every fourth one is, to
+        // notice when it goes still (comparing reads the picture back from the GPU).
+        final boolean compare = live && !stillOff && (atRest() || liveSeq++ % 4 == 0);
         worker().post(() -> {
             long t0 = SystemClock.uptimeMillis();
             Bitmap tex = null, frosted = null;
             Throwable err = null;
+            int still = Still.NOT_COMPARED;
             try {
                 Bitmap shot = screenshot(display, own, frame, names);
                 if (shot != null) {
-                    tex = LIVE_CLEAR.run(shot, blurPx);
-                    frosted = LIVE_FROST.run(shot, frostPx);
-                    // Troubleshooting only: it copies the picture back from the GPU and writes a
-                    // PNG of what's on screen to disk.
-                    long nowMs = SystemClock.uptimeMillis();
-                    if ((Conf.debug || Conf.glassTest) && nowMs - lastDebug > 2000) {
-                        lastDebug = nowMs;
-                        saveDebug(shot, cacheDir);
+                    still = Still.compare(shot, rootRef.get(), compare);
+                    if (still == Still.SAME) {
+                        // The picture the glass already shows: nothing to blur, nothing to redraw.
+                        shot.recycle();
+                    } else {
+                        tex = LIVE_CLEAR.run(shot, blurPx);
+                        frosted = LIVE_FROST.run(shot, frostPx);
+                        // Troubleshooting only: it copies the picture back from the GPU and writes a
+                        // PNG of what's on screen to disk.
+                        long nowMs = SystemClock.uptimeMillis();
+                        if (cacheDir != null && nowMs - lastDebug > 2000) {
+                            lastDebug = nowMs;
+                            saveDebug(shot, cacheDir);
+                        }
+                        // The blurred copy is what the glass uses: free the screenshot's buffer now
+                        // instead of whenever the garbage collector gets to it (live glass takes
+                        // many a second).
+                        if (tex != shot && frosted != shot) shot.recycle();
                     }
-                    // The blurred copy is what the glass uses: free the screenshot's buffer now
-                    // instead of whenever the garbage collector gets to it (live glass takes
-                    // many a second).
-                    if (tex != shot && frosted != shot) shot.recycle();
                 }
             } catch (Throwable t) {
                 err = t;
+                Still.forget();     // what the glass shows now is anyone's guess
+            } finally {
+                // Whatever happened, the main thread must hear of it: until it does, no other
+                // picture is ever asked for.
+                final Bitmap result = tex, resultFrost = frosted;
+                final Throwable error = err;
+                final int stillResult = still;
+                final long ms = SystemClock.uptimeMillis() - t0;
+                MAIN.post(X.guard("glass picture", () -> done(rootRef, result, resultFrost, frame, error, ms, stillResult)));
             }
-            final Bitmap result = tex, resultFrost = frosted;
-            final Throwable error = err;
-            final long ms = SystemClock.uptimeMillis() - t0;
-            MAIN.post(() -> done(rootRef, result, resultFrost, frame, error, ms));
         });
     }
 
-    private static void done(WeakReference<View> rootRef, Bitmap tex, Bitmap frosted, float frame, Throwable err, long ms) {
+    private static void done(WeakReference<View> rootRef, Bitmap tex, Bitmap frosted, float frame, Throwable err, long ms, int still) {
         inFlight = false;
         View root = rootRef.get();
-        if (tex == null) {
+        if (still == Still.SAME || still == Still.SAME_USED) stillRun++;
+        else if (still == Still.DIFFERENT) stillRun = 0;
+        if (still == Still.SAME) {
+            stillSkipped++;
+            if (root != null && !TEX.containsKey(root)) {
+                // Its picture was dropped while this one was being compared with it: take a real one.
+                epoch++;
+                request(root, false);
+                return;
+            }
+        } else if (tex == null) {
             if (err != null) Report.error("glass capture", err);
             if (++fails >= 5) {
                 broken = true;
-                Report.put("glass.capture", "off after 5 failures (see err.glass capture)");
+                brokenAt = SystemClock.uptimeMillis();
+                Report.put("glass.capture", "off after 5 failures (see err.glass capture); tried again a minute later");
             }
         } else {
             fails = 0;
@@ -250,13 +302,124 @@ final class Backdrop {
         if (root != null) scheduleLive(root);
     }
 
+    // ---------------------------------------------------------------- live glass: a still background
+    //
+    // Most of the time nothing moves behind an open panel: a home screen, a page being read.
+    // Live glass then took the very same picture again and again, as fast as it could, blurred
+    // each one twice and had the whole panel redrawn for it. So live pictures are compared with
+    // the one before. While they come out the same, the new one is thrown away (no blur, no
+    // redraw: the panel is at rest) and the next is taken after 200 ms instead of at once. The
+    // first picture that differs is used right away and the full rate is back, so a video that
+    // starts playing is in the glass a fifth of a second later at most.
+    //
+    // Comparing means reading the small picture back from the GPU, a few milliseconds. While
+    // things move, only every fourth picture pays that; if this phone turns out to be slow at
+    // it, or can't do it, comparing switches itself off and live glass works as it always did.
+    private static final int STILL_AFTER = 2;
+    private static final long STILL_MS = 200;
+    /** Main thread: comparisons in a row that came out the same; STILL_AFTER of them = at rest. */
+    private static int stillRun;
+    private static int liveSeq, stillSkipped;
+    private static long stillSaidAt;
+    private static volatile boolean stillOff;
+
+    /** Main thread: the last live pictures were all the same (and comparing works here). */
+    private static boolean atRest() {
+        return !stillOff && stillRun >= STILL_AFTER;
+    }
+
+    /** Worker thread only. */
+    private static final class Still {
+        static final int NOT_COMPARED = -1, DIFFERENT = 0, SAME_USED = 1, SAME = 2;
+        /** Comparing is for small pictures (the default size on a 1220x2712 screen is 300,000 pixels). */
+        private static final int MAX_PIXELS = 600_000;
+
+        private static int[] prev, cur;
+        private static WeakReference<View> window;
+        private static int seenEpoch = -1;
+        /** The picture prev was read from is the one the glass shows now (or equal to it). */
+        private static boolean current;
+        private static long costMs;
+        private static int costN;
+
+        /** A picture may have reached the glass that was never compared: nothing can be skipped next. */
+        static void forget() {
+            current = false;
+        }
+
+        /**
+         * SAME: shot equals the picture the glass shows, and can be thrown away. SAME_USED: it
+         * equals the last picture compared, but others have been shown since, so it is used.
+         */
+        static int compare(Bitmap shot, View root, boolean wanted) {
+            if (!wanted || stillOff || root == null) {
+                current = false;        // a picture goes to the glass that prev knows nothing of
+                return NOT_COMPARED;
+            }
+            try {
+                int w = shot.getWidth(), h = shot.getHeight(), n = w * h;
+                if (n > MAX_PIXELS) {
+                    current = false;
+                    return NOT_COMPARED;
+                }
+                long t0 = SystemClock.uptimeMillis();
+                Bitmap soft = shot.copy(Bitmap.Config.ARGB_8888, false);
+                if (soft == null || soft.getByteCount() != n * 4) {
+                    throw new IllegalStateException("the picture can't be read back");
+                }
+                if (cur == null || cur.length != n) cur = new int[n];
+                soft.copyPixelsToBuffer(java.nio.IntBuffer.wrap(cur));      // as stored: no conversion
+                soft.recycle();
+                boolean known = window != null && window.get() == root && seenEpoch == epoch
+                        && prev != null && prev.length == n;
+                boolean same = known && alike(prev, cur);
+                int result = !same ? DIFFERENT : current ? SAME : SAME_USED;
+                int[] old = prev;
+                prev = cur;
+                cur = old;              // the next one is read into the older buffer
+                if (window == null || window.get() != root) window = new WeakReference<>(root);
+                seenEpoch = epoch;
+                current = true;
+                costMs += SystemClock.uptimeMillis() - t0;
+                if (++costN == 8 && costMs > 8 * 15) {
+                    stillOff = true;
+                    prev = cur = null;
+                    Report.put("glass.live_still", "off: comparing two pictures takes " + costMs / 8 + " ms on this phone");
+                }
+                return result;
+            } catch (Throwable t) {
+                stillOff = true;
+                prev = cur = null;
+                current = false;
+                Report.error("glass still background", t);
+                return NOT_COMPARED;
+            }
+        }
+
+        /**
+         * Equal, give or take the level or two a pixel can flicker by with nothing moving.
+         * (A pixel is four bytes, one a channel: compared one by one, whatever their order.)
+         */
+        private static boolean alike(int[] a, int[] b) {
+            if (java.util.Arrays.equals(a, b)) return true;
+            for (int i = 0; i < a.length; i++) {
+                int x = a[i], y = b[i];
+                if (x == y) continue;
+                if (Math.abs((x >>> 24) - (y >>> 24)) > 3 || Math.abs((x >>> 16 & 255) - (y >>> 16 & 255)) > 3
+                        || Math.abs((x >>> 8 & 255) - (y >>> 8 & 255)) > 3 || Math.abs((x & 255) - (y & 255)) > 3) return false;
+            }
+            return true;
+        }
+    }
+
     // ---------------------------------------------------------------- live glass
     //
     // Optional (Live glass setting): while a panel is fully open, keep retaking the picture so
     // video and apps behind it keep moving in the glass. Only while it's open (HyperOS's own
-    // signals below) and the screen is on; 5 pictures a second, 10 on Premium. If HyperOS puts
-    // the panel itself in these pictures, tiles show copies of themselves: the saved debug
-    // picture (taken now and then while live) shows whether it does.
+    // signals below) and the screen is on, at the rate set in the app, and slower while nothing
+    // moves behind the panel (see "a still background" above). If HyperOS puts the panel
+    // itself in these pictures, tiles show copies of themselves: the saved debug picture
+    // (taken now and then while live) shows whether it does.
     static volatile float ccRatio;           // control center's blur ratio, 1 = fully open
     static volatile boolean shadeOpen;       // notification shade pulled down
     private static long lastDebug;
@@ -279,6 +442,8 @@ final class Backdrop {
         }
         int fps = Conf.liveMatch ? Math.max(1, Math.round(hz)) : Math.min(Conf.liveFps, Math.max(1, Math.round(maxHz(root))));
         long interval = 1000L / Math.max(1, fps);
+        boolean still = atRest();
+        if (still) interval = Math.max(interval, STILL_MS);     // nothing moves behind: no hurry
         long now = SystemClock.uptimeMillis();
         if (liveSince == 0) {
             liveSince = now;
@@ -287,16 +452,23 @@ final class Backdrop {
         if (++liveCount % 50 == 0 && Conf.debug) {
             float got = liveCount * 1000f / Math.max(1, now - liveSince);
             Report.put("glass.live_rate", String.format(java.util.Locale.ROOT,
-                    "%.1f pictures/s (asked %d%s; display now %.0f Hz, max %.0f Hz)", got, fps,
-                    Conf.liveMatch ? ", matching display" : "", hz, maxHz(root)));
+                    "%.1f pictures/s (asked %d%s; display now %.0f Hz, max %.0f Hz%s)", got, fps,
+                    Conf.liveMatch ? ", matching display" : "", hz, maxHz(root), still ? "; background still" : ""));
+        }
+        if (still && now - stillSaidAt > 10_000 && Report.on()) {
+            stillSaidAt = now;
+            Report.put("glass.live_still", "works: with nothing moving behind the panel, a picture every " + STILL_MS
+                    + " ms until something does (" + stillSkipped + " identical pictures skipped so far)");
         }
         livePending = true;
-        MAIN.postDelayed(() -> {
+        final WeakReference<View> ref = new WeakReference<>(root);
+        MAIN.postDelayed(X.guard("glass live", () -> {
             livePending = false;
-            if (!Conf.glassLive || !liveOpen(root) || !screenOn(root)) return;
-            if (onKeyguard(root)) return;            // lock screen uses the wallpaper
-            request(root, false);
-        }, interval);
+            View r = ref.get();
+            if (r == null || !Conf.glassLive || !liveOpen(r) || !screenOn(r)) return;
+            if (onKeyguard(r)) return;               // lock screen uses the wallpaper
+            request(r, false, null, true);
+        }), interval);
     }
 
     private static volatile long touchUntil;
@@ -311,7 +483,12 @@ final class Backdrop {
     /** A panel became open: if live, start the refresh loop (it then keeps itself going). */
     static void liveKick() {
         View root = lastPanel != null ? lastPanel.get() : null;
-        if (root != null && !inFlight) MAIN.postDelayed(() -> scheduleLive(root), 300);
+        if (root == null || inFlight) return;
+        final WeakReference<View> ref = new WeakReference<>(root);
+        MAIN.postDelayed(X.guard("glass live start", () -> {
+            View r = ref.get();
+            if (r != null) scheduleLive(r);
+        }), 300);
     }
 
     private static float maxHz;
@@ -350,10 +527,11 @@ final class Backdrop {
      * screenshot of the display shows only what's behind it. root = null: the last panel window.
      */
     static void panelOpening(View root) {
-        if (wallpaperMode || broken) return;
+        if (wallpaperMode || off()) return;
         if (root == null) root = lastPanel != null ? lastPanel.get() : null;
         if (root == null) return;
         lastPanel = new WeakReference<>(root);
+        stillRun = 0;               // a new scene behind the panel: live glass starts at full rate
         reopens++;
         if (reopens == 1 || reopens == 20 || reopens == 100) Report.put("glass.reopen", String.valueOf(reopens));
         request(root, true);
@@ -486,6 +664,7 @@ final class Backdrop {
                 bakedFrost = Conf.frost;
                 dropWallpapers();
                 TEX.clear();
+                epoch++;
                 GlassLayer.backdropChanged(null);
             });
             // Started before the first unlock after boot, the wallpaper can't be read yet (it is
@@ -494,8 +673,12 @@ final class Backdrop {
                 appCtx.registerReceiver(new android.content.BroadcastReceiver() {
                     @Override
                     public void onReceive(Context c, android.content.Intent i) {
-                        dropWallpapers();
-                        GlassLayer.backdropChanged(null);
+                        try {
+                            dropWallpapers();
+                            GlassLayer.backdropChanged(null);
+                        } catch (Throwable t) {
+                            Report.error("unlock listener", t);
+                        }
                     }
                 }, new android.content.IntentFilter(android.content.Intent.ACTION_USER_UNLOCKED),
                         Context.RECEIVER_NOT_EXPORTED);
@@ -543,8 +726,12 @@ final class Backdrop {
             wallListening = true;
             try {
                 WallpaperManager.getInstance(ctx).addOnColorsChangedListener((colors, which) -> {
-                    dropWallpapers();         // reloaded on the next draw
-                    GlassLayer.backdropChanged(null);
+                    try {
+                        dropWallpapers();         // reloaded on the next draw
+                        GlassLayer.backdropChanged(null);
+                    } catch (Throwable t) {
+                        Report.error("wallpaper listener", t);
+                    }
                 }, MAIN);
             } catch (Throwable t) {
                 Report.error("wallpaper listener", t);
@@ -591,7 +778,7 @@ final class Backdrop {
             }
             final Bitmap result = tex, resultFrost = frosted;
             final Throwable error = err;
-            MAIN.post(() -> {
+            MAIN.post(X.guard(slot.name, () -> {
                 slot.loading = false;
                 if (result == null) {
                     if (error != null) Report.error(slot.name, error);
@@ -606,7 +793,7 @@ final class Backdrop {
                 slot.tex = new Tex(result, resultFrost, frame, null);
                 Report.put(slot.name, "ok " + result.getWidth() + "x" + result.getHeight());
                 GlassLayer.backdropChanged(null);
-            });
+            }));
         });
         return null;
     }

@@ -10,7 +10,11 @@ public final class Prefs {
     public static final String PKG = "io.github.najip.hyperlumen";
     public static final String FILE = "settings";
 
-    /** Hooked processes -> app: one diagnostics line (extras "key", "value"). */
+    /**
+     * Hooked processes -> app: diagnostics lines. Extras "keys" and "values" (String arrays of
+     * the same length: many lines in one broadcast), or "key" and "value" (one line, the way
+     * older builds send them: an app that hasn't restarted since an update still runs one).
+     */
     public static final String ACTION_STATUS = PKG + ".STATUS";
 
     // Quality tier: how much GPU work we allow on top of what HyperOS already does.
@@ -105,8 +109,17 @@ public final class Prefs {
     public static final String HIDE_EXPAND = "hide_expand";                // notifications: the expand arrows
     public static final String HIDE_CARRIER = "hide_carrier";              // shade header: the carrier name
 
+    // Diagnostics logging: what the hooks report to the Diagnostics page and write to the LSPosed
+    // log. On by default. Off = they stay quiet: only errors and the build each app loaded (the
+    // "restart needed" check lives on that) are still sent.
+    public static final String LOG_ON = "log_on";
+
     // Detailed diagnostics: extra probes and a saved backdrop picture. Off = nothing extra runs.
     public static final String DEBUG = "debug";
+    // When detailed diagnostics switches itself off again (wall-clock ms): it costs battery and
+    // is easily forgotten, so it only ever runs for DEBUG_MINUTES after being switched on.
+    public static final String DEBUG_UNTIL = "debug_until";
+    public static final int DEBUG_MINUTES = 30;
 
     // Island (HyperOS's pill around the camera)
     public static final String ISLAND_ON = "island_on";

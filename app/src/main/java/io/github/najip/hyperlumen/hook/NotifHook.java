@@ -54,10 +54,15 @@ final class NotifHook {
             // group's own card behind them), HyperOS's background is left out.
             @Override
             public void before(X.Call c) {
+                roleView = null;
                 if (c.args.length != 1 || !(c.args[0] instanceof Canvas)) return;
                 View v = (View) c.self;
                 if (!cards()) return;
                 int role = role(v);
+                // Worked out once for this draw: the card's own drawing comes next, then ours
+                // (after), which needs the same answer. It is several calls by reflection.
+                roleView = v;
+                roleNow = role;
                 if ((role == CHILD_OPEN || role == GROUP_OPEN || role == GROUP_CLOSED) && Backdrop.ready(v)) c.setResult(null);
                 // The top card of the lock screen's stack: its card is ours too (it ends above
                 // the edges of the cards under it).
@@ -169,11 +174,15 @@ final class NotifHook {
         g.text = true;          // a notification is text on glass: the frosted, adaptive kind
         g.edgeScale = 1f;
         if (cards()) {
-            int role = role(v);
+            int role = roleView == v ? roleNow : role(v);
+            roleView = null;
             // Diagnostics: what the shade is made of. "closed group card" staying 0 while groups
             // are on screen means this ROM keeps groups expanded, so the stack never has a turn.
+            // (Counted on every draw, put into words every few seconds at most.)
             ROLES[role + 1]++;
-            if (++roleDraws % 25 == 0) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (now - rolesSaidAt > 4000 && Report.on()) {
+                rolesSaidAt = now;
                 Report.put("notif.roles", "unknown " + ROLES[0] + ", single " + ROLES[1] + ", in closed group "
                         + ROLES[2] + ", in open group " + ROLES[3] + ", open group card " + ROLES[4]
                         + ", closed group card " + ROLES[5]);
@@ -255,7 +264,10 @@ final class NotifHook {
     private static float cardRadius;
     private static boolean apiReported;
     private static final int[] ROLES = new int[6];
-    private static int roleDraws;
+    private static long rolesSaidAt;
+    /** The role worked out before the card's own drawing, for the same view's turn after it. */
+    private static View roleView;
+    private static int roleNow;
     /** When each closed group's stack started showing, for the ease-in (uptime ms). */
     private static final Map<View, Long> STACK_AT = new WeakHashMap<>();
 

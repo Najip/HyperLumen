@@ -42,9 +42,9 @@ final class IslandHook {
     private static void watch(final View root, String title) {
         Report.put("island.window", title);
         final Runnable scan = () -> {
-            // Island edge switched off: nothing to find (looked at again when it's switched on).
-            if (!Highlight.enabled(Highlight.ISLAND)) return;
             try {
+                // Island edge switched off: nothing to find (looked at again when it's switched on).
+                if (!Highlight.enabled(Highlight.ISLAND)) return;
                 int[] found = {0};
                 StringBuilder names = new StringBuilder();
                 walk(root, root, found, names);
@@ -60,8 +60,12 @@ final class IslandHook {
             @Override
             public void onGlobalLayout() {
                 // The island animates through many layouts; one scan after it settles is enough.
-                root.removeCallbacks(scan);
-                root.postDelayed(scan, 120);
+                try {
+                    root.removeCallbacks(scan);
+                    root.postDelayed(scan, 120);
+                } catch (Throwable t) {
+                    Report.error("island layout", t);
+                }
             }
         });
         root.post(scan);

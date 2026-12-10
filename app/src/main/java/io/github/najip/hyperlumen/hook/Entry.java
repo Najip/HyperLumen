@@ -28,6 +28,15 @@ public class Entry extends XposedModule {
 
     @Override
     public void onPackageReady(PackageReadyParam param) {
+        try {
+            ready(param);
+        } catch (Throwable t) {
+            // Whatever went wrong while setting up: the app itself starts as if we weren't here.
+            Report.error("setup", t);
+        }
+    }
+
+    private void ready(PackageReadyParam param) {
         String pkg = param.getPackageName();
         ClassLoader cl = param.getClassLoader();
         ApplicationInfo ai = param.getApplicationInfo();
@@ -74,6 +83,8 @@ public class Entry extends XposedModule {
 
     /** Settings, framework info, native capability check, touch glow, app context. */
     private void common(ApplicationInfo ai) {
+        // The settings first: whether anything is logged at all is one of them.
+        Conf.init();
         Report.log("loaded on " + getFrameworkName() + " " + getFrameworkVersion() + ", API " + getApiVersion());
         Report.put("framework", getFrameworkName() + " " + getFrameworkVersion() + " (API " + getApiVersion() + ")");
         // The build this process loaded (constants compiled into this very code). The settings
@@ -81,7 +92,6 @@ public class Entry extends XposedModule {
         Report.put("build", io.github.najip.hyperlumen.BuildConfig.VERSION_NAME);
         Report.put("build_code", String.valueOf(io.github.najip.hyperlumen.BuildConfig.VERSION_CODE));
         Find.init(ai);
-        Conf.init();
         safe("native", Native::resolve);
         safe("touch", Highlight::installTouch);
         safe("glass", Highlight::installGlass);

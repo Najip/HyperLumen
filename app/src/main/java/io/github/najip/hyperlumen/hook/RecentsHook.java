@@ -47,8 +47,13 @@ final class RecentsHook {
         root.getViewTreeObserver().addOnGlobalLayoutListener(new ViewTreeObserver.OnGlobalLayoutListener() {
             @Override
             public void onGlobalLayout() {
-                if (clearRef == null || clearRef.get() == null) find(root);     // set after inflate on some builds
-                HideHook.recentsLayout();
+                // Every layout pass of the launcher's window comes through here.
+                try {
+                    if (clearRef == null || clearRef.get() == null) find(root);     // set after inflate on some builds
+                    HideHook.recentsLayout();
+                } catch (Throwable t) {
+                    Report.error("recents layout", t);
+                }
             }
         });
     }
