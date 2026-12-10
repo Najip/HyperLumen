@@ -3,8 +3,8 @@
 LSPosed module for **HyperOS**: liquid glass, lit edges and smoother app motion, built to stay
 light on the battery.
 
-Made and tested on a Xiaomi 14T Pro with HyperOS 3 (Android 16). Nothing in it is tied to that
-phone: see [Other phones and HyperOS versions](#other-phones-and-hyperos-versions).
+Made and tested on a Xiaomi 14T Pro with HyperOS 3 (Android 16). It runs on any ROM where liquid
+glass can be drawn, and only there: see [Which ROMs it runs on](#which-roms-it-runs-on).
 
 ## Features
 
@@ -31,22 +31,31 @@ Liquid glass takes one small, blurred picture of what's behind as a panel opens 
 until the panel closes. Nothing runs while it's closed. "Live glass" (off by default) keeps
 retaking it while a panel is open.
 
-## Other phones and HyperOS versions
+## Which ROMs it runs on
 
-Every class, method and field HyperLumen uses is looked up on the ROM it finds itself on. A
-feature whose target isn't there stays off, System UI and the launcher run as stock, and
-**System → On this phone** lists, feature by feature, what was found.
+One test decides, and it is not a version number: **can liquid glass be drawn on this ROM?**
+There are two ways it can be.
 
-| | What to expect |
-| --- | --- |
-| HyperOS 3, Android 15/16 | What it is made on. Other phones and tablets differ in details: check **On this phone**. |
-| HyperOS 2, Android 15 | Not run on one. HyperOS 2 builds some things differently; what isn't found stays off. The lock screen's corner buttons are looked for in both places HyperOS has kept them (System UI itself, and the always-on display's plugin from 2.0.200 on). |
-| HyperOS 1, Android 14 | Not run on one. Pieces an older HyperOS doesn't have are simply not found. |
-| HyperOS 1, Android 13 | As above, and the picture behind the glass is taken an older way that can't leave the panel out of it, so Live glass stays off. |
-| HyperOS 4, Android 17 | HyperOS 4 draws glass of its own. Pieces it draws as glass keep its glass, with none of HyperLumen's on top (**Glass → Keep HyperOS's own glass**); HyperLumen's glass and its other features stay for whatever HyperOS 4 doesn't have. Its launcher is reportedly built another way, so folder and dock glass may not apply there. Not run on a HyperOS 4 phone yet. |
-| MIUI | Not supported. |
+- **HyperLumen draws it.** HyperOS 3 and older have no glass of their own, so HyperLumen puts
+  its own there. That takes three things from the ROM: its graphics engine builds the glass
+  shader, the drawing hook goes in, and its framework has the call System UI itself takes
+  screenshots with (that is the picture behind a panel). Android 14 brought that call.
+- **HyperOS draws it.** HyperOS 4 has glass of its own. Pieces it draws as glass keep its glass,
+  with none of HyperLumen's on top (**Glass → Keep HyperOS's own glass**), and HyperLumen's
+  glass goes to whatever HyperOS 4 leaves bare.
 
-Apart from the first row, none of this has been run on a device. If something is off on yours,
+System UI and the launcher each ask this as they start, before anything is installed. Where
+neither way is possible, HyperLumen installs nothing, both run as stock, and the app says
+**Not supported on this ROM** with the reason. Android 13's framework doesn't have the call,
+which leaves out MIUI and HyperOS 1 on Android 13.
+
+Where the answer is yes, every class, method and field a feature uses is still looked up on the
+ROM it finds itself on. A feature whose target isn't there stays off, and **System → On this
+phone** lists, feature by feature, what was found.
+
+Only HyperOS 3 on the phone above has been run. On other phones, tablets and HyperOS 1 or 2,
+some pieces are built differently and may not be found. On HyperOS 4 the launcher is reportedly
+built another way, so folder and dock glass may not apply there. If something is off on yours,
 **System → Diagnostics → Save to Download** is what says why.
 
 ## Install
@@ -54,7 +63,6 @@ Apart from the first row, none of this has been run on a device. If something is
 Needs LSPosed with the modern Xposed API (API 101 or newer).
 
 1. Download the APK from **Releases**. The canary release is the newest build of `main`.
-   Android 13 or newer.
 2. Install it and enable **HyperLumen** in LSPosed. The scopes (System UI, System UI plugin,
    System launcher) are set by the module.
 3. Open HyperLumen, go to **System** and tap **Restart ticked apps** (needs root).
@@ -90,7 +98,8 @@ and switches itself off after 30 minutes. **Diagnostics logging** can be turned 
 errors and the build each app runs are then the only things still recorded.
 
 Each feature turns itself off if its hook isn't found, and a hook that keeps failing is switched
-off for good, so System UI and the launcher keep working as stock.
+off for good, so System UI and the launcher keep working as stock. On a ROM that can't draw
+liquid glass at all, nothing is installed in the first place.
 
 ## Build
 

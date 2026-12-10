@@ -205,8 +205,11 @@ final class Highlight {
      * own background and before its children (icons, text), which is exactly the glass layer.
      * It runs for every view with a background on every frame, so skip() rejects all others
      * with one map lookup.
+     *
+     * False when the hook didn't go in: without it no glass of ours can be drawn (see Ability).
      */
-    static void installGlass() {
+    static boolean installGlass() {
+        boolean hooked = false;
         try {
             java.lang.reflect.Method db = View.class.getDeclaredMethod("drawBackground", Canvas.class);
             boolean ok = X.hook(db, new X.Hook() {
@@ -246,6 +249,7 @@ final class Highlight {
             callers.add(View.class.getMethod("draw", Canvas.class));
             X.deopt(callers);
             Report.put("glass.hook", ok ? "ok" : "failed");
+            hooked = ok;
         } catch (Throwable t) {
             Report.error("glass hook", t);
         }
@@ -265,6 +269,7 @@ final class Highlight {
         } catch (Throwable t) {
             Report.error("glass visibility hook", t);
         }
+        return hooked;
     }
 
     /** The light moved (tilt). native: also re-apply HyperOS's own edge (costlier, throttled). */

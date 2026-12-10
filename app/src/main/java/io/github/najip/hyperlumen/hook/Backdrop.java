@@ -153,10 +153,14 @@ final class Backdrop {
      * more try is allowed; if that fails too, it is off for another minute.
      */
     private static boolean off() {
+        // (Only where HyperOS's own glass alone let us in: nothing to ask for, ever.)
+        if (captureMissing != null) return true;
         if (!broken) return false;
         if (SystemClock.uptimeMillis() - brokenAt < 60_000) return true;
         broken = false;
-        fails = 4;
+        // No picture ever came in this process: a whole round again, which is one run through
+        // the ways of asking for one (see screenshot()).
+        fails = reported ? 4 : 0;
         return false;
     }
 
@@ -454,8 +458,7 @@ final class Backdrop {
      * says a panel is open, and when a finger lands on a glass window.
      */
     private static void scheduleLive(final View root) {
-        // (Not with Android 13's way of taking pictures: the panel itself would be in each one.)
-        if (legacy || !Conf.glassLive || !Conf.glassOn() || small(root)) {
+        if (!Conf.glassLive || !Conf.glassOn() || small(root)) {
             liveStopped();
             return;
         }
@@ -1034,10 +1037,6 @@ final class Backdrop {
     private static Method capture;
 
     /**
-     * IWindowManager.captureDisplay (Android 14+, SystemUI is allowed to call it) with our window
-     * left out. frameScale makes the GPU produce a small picture directly.
-     */
-    /**
      * Layers to leave out by name: Xiaomi's shade/bar layers, plus our own window's layer (named
      * after the window title). Excluding our surface object alone didn't keep the control center
      * out of the picture on HyperOS 3.
@@ -1063,38 +1062,75 @@ final class Backdrop {
     }
 
     private static boolean titled;
-    private static volatile boolean optionsReported;
 
-    // captureDisplay and its argument builder, looked up once (worker thread only). Live glass
-    // takes many pictures a second; looking these up by name for each one was wasted work.
+    // ---------------------------------------------------------------- the screenshot call
+    //
+    // IWindowManager.captureDisplay: what System UI itself takes screenshots with, since Android
+    // 14. Everything needed to use it is looked up once, by name: the class its arguments are
+    // built with moved in Android 17 (ScreenCapture became ScreenCaptureInternal), and the call's
+    // own parameters say which one this ROM has. Nothing here names an Android or HyperOS
+    // version: a framework that has the call and its options can give us the picture, and one
+    // that hasn't can't (see Ability, which asks captureProblem() before anything is installed).
     private static Object wms;
     private static java.lang.reflect.Constructor<?> builderNew;
     private static Method bFrameScale, bExclude, bNames, bMode, bBuild, newListener, getBuffer, asBitmap, getHardwareBuffer;
+    private static volatile String captureMissing;
+
+    /**
+     * Null when this ROM's framework has the screenshot call and all we need of it, else what
+     * is missing, in words. It only looks names up (no call into the system, no permission
+     * needed), so it gives the same answer in System UI and in the launcher, at any time.
+     */
+    static synchronized String captureProblem() {
+        if (bBuild != null) return null;
+        if (captureMissing == null) {
+            try {
+                resolveCapture();
+                return null;
+            } catch (Throwable t) {
+                captureMissing = t instanceof NoCapture ? t.getMessage()
+                        : "its framework's screenshot call can't be used (" + t + ")";
+            }
+        }
+        return captureMissing;
+    }
+
+    private static final class NoCapture extends Exception {
+        NoCapture(String what) {
+            super(what);
+        }
+    }
 
     private static void resolveCapture() throws Exception {
-        if (bBuild != null || legacy) return;
-        Object wm = Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
+        // captureDisplay(display id, arguments, listener). The arguments' class has moved
+        // between Android versions; the call itself says which one this ROM has.
         Method cap = null;
-        for (Method m : wm.getClass().getMethods()) {
-            if (m.getName().equals("captureDisplay") && m.getParameterTypes().length == 3) cap = m;
-        }
-        if (cap == null) {
-            // Android 13 (HyperOS 1 on older phones): the call above came with Android 14.
-            resolveLegacy();
-            return;
-        }
-        // The argument class moved between Android versions; captureDisplay itself tells us which.
-        Class<?> argsClass = cap.getParameterTypes()[1];
-        Class<?> outer = argsClass.getDeclaringClass();
-        Class<?> builderClass = Class.forName(argsClass.getName() + "$Builder");
-        if (!optionsReported) {
-            // Troubleshooting: which screenshot options this ROM has (looking for one that
-            // really leaves the NotificationShade window out, for live glass behind video).
-            optionsReported = true;
-            java.util.TreeSet<String> opts = new java.util.TreeSet<>();
-            for (Method m : builderClass.getMethods()) {
-                if (m.getDeclaringClass() != Object.class) opts.add(m.getName() + "(" + m.getParameterTypes().length + ")");
+        Class<?> argsClass = null, builderClass = null;
+        for (Method m : Class.forName("android.view.IWindowManager").getMethods()) {
+            if (!m.getName().equals("captureDisplay")) continue;
+            Class<?>[] p = m.getParameterTypes();
+            if (p.length != 3 || p[0] != int.class) continue;
+            try {
+                builderClass = Class.forName(p[1].getName() + "$Builder");
+            } catch (ClassNotFoundException e) {
+                continue;       // some other captureDisplay, not the one built from options
             }
+            cap = m;
+            argsClass = p[1];
+            break;
+        }
+        Class<?> outer = argsClass != null ? argsClass.getDeclaringClass() : null;
+        if (cap == null || outer == null) {
+            throw new NoCapture("its framework has no call for the picture behind a panel (IWindowManager.captureDisplay, which Android 14 brought)");
+        }
+        java.util.TreeSet<String> opts = new java.util.TreeSet<>();
+        for (Method m : builderClass.getMethods()) {
+            if (m.getDeclaringClass() != Object.class) opts.add(m.getName() + "(" + m.getParameterTypes().length + ")");
+        }
+        // Which screenshot options this ROM has: what to look at first when the picture comes
+        // out wrong on a ROM this wasn't made on. (The launcher never takes one.)
+        if (!wallpaperMode) {
+            Report.put("glass.capture_args", argsClass.getName());
             Report.put("glass.capture_options", opts.toString());
         }
         builderNew = builderClass.getDeclaredConstructor();
@@ -1109,59 +1145,81 @@ final class Backdrop {
         } catch (NoSuchMethodException ignored) {
         }
         newListener = outer.getMethod("createSyncCaptureListener");
-        wms = wm;
+        // Xiaomi's two extras go together: layers left out by name, in capture mode 1. Android 17
+        // has a setCaptureMode of its own, where 1 means "the fast path or nothing": there the
+        // names go in without a mode.
+        best = bNames != null && bMode != null && !frameworkCaptureMode() ? NAMES_MODE : bNames != null ? NAMES : PLAIN;
+        recipe = best;
         capture = cap;
         bBuild = builderClass.getMethod("build");     // last: marks everything above as resolved
     }
 
-    // ---------------------------------------------------------------- Android 13
-    //
-    // Before Android 14, System UI takes its screenshots through SurfaceControl.captureDisplay
-    // with the display's token. That call can't leave a window out of the picture. The picture
-    // that matters is taken as a panel starts to open, while the panel is still invisible, so
-    // it comes out right all the same; a picture asked for with the panel already showing has
-    // the panel in it, faintly, and live glass is best left off there. Not tried on a device:
-    // if it doesn't work, capturing switches itself off as with any other failure, and what was
-    // tried is in Diagnostics (glass.capture_way).
-    private static volatile boolean legacy;
-    private static Method lToken, lSetSize, lBuild, lCapture, lAsBitmap;
-    private static java.lang.reflect.Constructor<?> lBuilder;
-
-    private static void resolveLegacy() throws Exception {
-        Class<?> args = Class.forName("android.view.SurfaceControl$DisplayCaptureArgs");
-        Class<?> builder = Class.forName("android.view.SurfaceControl$DisplayCaptureArgs$Builder");
-        lToken = SurfaceControl.class.getMethod("getInternalDisplayToken");
-        lBuilder = builder.getConstructor(android.os.IBinder.class);
-        lSetSize = builder.getMethod("setSize", int.class, int.class);
-        lBuild = builder.getMethod("build");
-        lCapture = SurfaceControl.class.getMethod("captureDisplay", args);
-        legacy = true;
-        Report.put("glass.capture_way", "Android 13 and older: SurfaceControl.captureDisplay (the window can't be left out)");
+    /** Android's own capture modes (17 and later): then a mode of 1 is not Xiaomi's any more. */
+    private static boolean frameworkCaptureMode() {
+        try {
+            Class.forName("android.window.ScreenCapture$ScreenCaptureParams").getField("CAPTURE_MODE_REQUIRE_OPTIMIZED");
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
-    private static Bitmap legacyScreenshot(float frameScale) throws Exception {
-        Context c = appCtx;
-        if (c == null) return null;
-        // The whole screen, as it is turned now.
-        android.graphics.Rect all = c.getSystemService(android.view.WindowManager.class).getMaximumWindowMetrics().getBounds();
-        Object token = lToken.invoke(null);
-        if (token == null) return null;
-        Object builder = lBuilder.newInstance(token);
-        lSetSize.invoke(builder, Math.max(8, Math.round(all.width() * frameScale)), Math.max(8, Math.round(all.height() * frameScale)));
-        Object buffer = lCapture.invoke(null, lBuild.invoke(builder));
-        if (buffer == null) return null;
-        if (lAsBitmap == null) lAsBitmap = buffer.getClass().getMethod("asBitmap");
-        return (Bitmap) lAsBitmap.invoke(buffer);
-    }
+    // What a screenshot is asked with besides its size and our own window left out. The fullest
+    // recipe this ROM seems to have comes first. While it has never produced a picture, failing
+    // moves on to the next simpler one (the first gets three tries, the others one), and from
+    // the last back to the first: an option that means something else on this ROM must not
+    // cost it its glass, and a bad moment must not cost a ROM its best recipe. Five failures
+    // in a row is also when taking pictures pauses for a minute (see off()): one such round
+    // is enough to run through every recipe. A recipe that has worked once is kept for good:
+    // a failure after that is the moment's, not the recipe's.
+    private static final int NAMES_MODE = 0, NAMES = 1, PLAIN = 2;
+    private static final String[] RECIPES = {"layers left out by name, capture mode 1", "layers left out by name", "plain"};
+    private static int best = PLAIN, recipe = PLAIN, recipeFails;      // worker thread, once resolved
+    private static boolean recipeWorked;
 
+    /** Worker thread. Null or an exception = no picture this time. */
     private static Bitmap screenshot(int display, SurfaceControl exclude, float frameScale, String[] names) throws Exception {
-        resolveCapture();
-        if (legacy) return legacyScreenshot(frameScale);
+        String missing = captureProblem();
+        if (missing != null) throw new NoCapture(missing);
+        Bitmap b = null;
+        Exception failed = null;
+        try {
+            b = take(display, exclude, frameScale, names, recipe);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            failed = e.getCause() instanceof Exception ? (Exception) e.getCause() : e;
+        } catch (Exception e) {
+            failed = e;
+        }
+        if (b != null) {
+            if (!recipeWorked) {
+                recipeWorked = true;
+                Report.put("glass.capture_recipe", RECIPES[recipe]);
+            }
+            return b;
+        }
+        if (!recipeWorked && ++recipeFails >= (recipe == best ? 3 : 1)) {
+            recipeFails = 0;
+            int was = recipe;
+            recipe = was == NAMES_MODE ? NAMES : was == NAMES ? PLAIN : best;
+            if (recipe != was) {
+                Report.event("glass picture: none with \"" + RECIPES[was] + "\" (" + (failed != null ? failed : "empty")
+                        + "), next try with \"" + RECIPES[recipe] + "\"");
+            }
+        }
+        if (failed != null) throw failed;
+        return null;
+    }
+
+    private static Bitmap take(int display, SurfaceControl exclude, float frameScale, String[] names, int how) throws Exception {
+        if (wms == null) {
+            wms = Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
+            if (wms == null) return null;
+        }
         Object builder = builderNew.newInstance();
         bFrameScale.invoke(builder, frameScale);
         bExclude.invoke(builder, (Object) (exclude != null ? new SurfaceControl[]{exclude} : new SurfaceControl[0]));
-        if (bNames != null) bNames.invoke(builder, (Object) names);
-        if (bMode != null) bMode.invoke(builder, 1);
+        if (how <= NAMES) bNames.invoke(builder, (Object) names);
+        if (how == NAMES_MODE) bMode.invoke(builder, 1);
         Object args = bBuild.invoke(builder);
         Object listener = newListener.invoke(null);
         capture.invoke(wms, display, args, listener);

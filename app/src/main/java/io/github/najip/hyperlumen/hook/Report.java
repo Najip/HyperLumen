@@ -32,8 +32,9 @@ import io.github.najip.hyperlumen.Prefs;
  *    the settings app and makes it rewrite its file, and it used to be made on the main thread
  *    for every single value.
  *  - A value that didn't change is never sent again.
- *  - With the "Diagnostics logging" switch off, nothing is sent or logged except errors and the
- *    build this process loaded (the settings app's "restart needed" check needs that one). The
+ *  - With the "Diagnostics logging" switch off, nothing is sent or logged except errors, the
+ *    build this process loaded (the settings app's "restart needed" check needs that one) and
+ *    whether this ROM can draw liquid glass at all (its "not supported" notice needs that). The
  *    values are still remembered, a few kilobytes of them, so switching logging on shows a full
  *    report at once instead of after a restart. Code that reports from a path that runs often
  *    asks on() first and skips building its text altogether.
@@ -77,7 +78,7 @@ final class Report {
 
     /** Sent whatever the logging switch says: what the settings app itself depends on, and errors. */
     private static boolean always(String key) {
-        return key.equals("build") || key.equals("build_code") || key.startsWith("err.");
+        return key.equals("build") || key.equals("build_code") || key.equals("ability") || key.startsWith("err.");
     }
 
     /** Errors are logged once per place so a broken hook can't flood the log every frame. */

@@ -126,6 +126,11 @@ final class NativeGlass {
         }));
     }
 
+    /** This HyperOS has glass of its own and this device renders it (known once install() has run). */
+    static boolean supported() {
+        return supported;
+    }
+
     /** HyperOS's own glass is in use here, and the user wants it kept. */
     static boolean active() {
         return any && supported && Conf.nativeGlass;

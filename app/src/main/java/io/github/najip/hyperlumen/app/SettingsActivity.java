@@ -88,6 +88,8 @@ public final class SettingsActivity extends Activity {
     private TextView staleNote, lastNoticeBody;
     private ScrollView diagScroll;
     private boolean diagOpen;
+    /** Why this ROM can't draw liquid glass, as the screen was last built with it (null: it can). */
+    private String builtCant;
 
     /** Rows that only make sense in some state: dimmed and switched off otherwise. */
     private final ArrayList<View> depViews = new ArrayList<>();
@@ -255,6 +257,28 @@ public final class SettingsActivity extends Activity {
         return glassOn() && b(Prefs.GLASS_LIVE, false);
     }
 
+    /**
+     * Why liquid glass can't be drawn on this ROM, as System UI or the launcher found (they
+     * ask before installing anything, and install nothing when it can't: see Ability in the
+     * hooks). Null when it can, or when neither has reported yet.
+     */
+    private String cantDrawGlass() {
+        for (String proc : new String[]{"systemui", "home"}) {
+            if (saysNo(proc)) return getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE).getString(proc + ".ability", "").substring(4);
+        }
+        return null;
+    }
+
+    private boolean saysNo(String proc) {
+        return getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE).getString(proc + ".ability", "").startsWith("no: ");
+    }
+
+    /** Who switched itself off for it. Both give the same answer; one may not have restarted yet. */
+    private String cantDrawWhere() {
+        boolean sys = saysNo("systemui"), home = saysNo("home");
+        return sys && home ? "System UI and the launcher" : sys ? "System UI" : home ? "the launcher" : "";
+    }
+
     /** System UI or the launcher reports that this HyperOS draws glass of its own (HyperOS 4 and later). */
     private boolean systemGlass() {
         SharedPreferences st = getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE);
@@ -346,6 +370,8 @@ public final class SettingsActivity extends Activity {
         showTests.clear();
         preview = null;
         angleBar = null;
+        builtCant = cantDrawGlass();
+        if (builtCant != null) builtCant += "|" + cantDrawWhere();
 
         shell = new LinearLayout(this);
         shell.setOrientation(LinearLayout.VERTICAL);
@@ -377,6 +403,15 @@ public final class SettingsActivity extends Activity {
             pagesBox.addView(notice("Not connected to LSPosed",
                     "Enable HyperLumen in LSPosed with System UI, System UI plugin and System launcher ticked, "
                             + "then open this app again. Until then nothing you change here is applied.", true), topMargin(4));
+        }
+        if (builtCant != null) {
+            // HyperLumen runs wherever liquid glass can be drawn, and only there. System UI and
+            // the launcher found that it can't be here, and installed nothing.
+            String where = cantDrawWhere();
+            boolean both = where.contains(" and ");
+            pagesBox.addView(notice("Not supported on this ROM",
+                    "Liquid glass can't be drawn here: " + cantDrawGlass() + ". HyperLumen has switched itself off in " + where
+                            + (both ? ", which run as stock. Nothing on these pages is applied." : ", which runs as stock."), true), topMargin(4));
         }
         for (int n = 0; n < TABS.length; n++) {
             pages[n] = new LinearLayout(this);
@@ -424,20 +459,22 @@ public final class SettingsActivity extends Activity {
     }
 
     private View statusChip() {
+        // Connected and able to draw glass: live. Otherwise the chip says which of the two it is.
+        boolean live = moduleActive && builtCant == null;
         LinearLayout chip = new LinearLayout(this);
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER_VERTICAL);
         chip.setPadding(px(10), px(6), px(12), px(6));
-        chip.setBackground(round(moduleActive ? cChip : cWarnBg, 100));
+        chip.setBackground(round(live ? cChip : cWarnBg, 100));
         View dot = new View(this);
-        dot.setBackground(round(moduleActive ? cOnChip : cWarnText, 100));
+        dot.setBackground(round(live ? cOnChip : cWarnText, 100));
         chip.addView(dot, new LinearLayout.LayoutParams(px(8), px(8)));
-        TextView t = text(moduleActive ? "Live" : "Not connected", 13, true);
-        t.setTextColor(moduleActive ? cOnChip : cWarnText);
+        TextView t = text(live ? "Live" : moduleActive ? "Not supported" : "Not connected", 13, true);
+        t.setTextColor(live ? cOnChip : cWarnText);
         t.setPadding(px(7), 0, 0, 0);
         chip.addView(t);
-        chip.setContentDescription(moduleActive ? "Connected to " + App.framework() + ", changes apply live"
-                : "Not connected to LSPosed");
+        chip.setContentDescription(live ? "Connected to " + App.framework() + ", changes apply live"
+                : moduleActive ? "This ROM can't draw liquid glass, HyperLumen is off" : "Not connected to LSPosed");
         return chip;
     }
 
@@ -1608,6 +1645,13 @@ public final class SettingsActivity extends Activity {
      * about); opened, all of it, in a box that scrolls inside the page.
      */
     private void showDiagnostics() {
+        // System UI or the launcher has just said whether this ROM can draw liquid glass (or
+        // changed its mind after an update): the notice and the chip are built from that.
+        String cant = cantDrawGlass();
+        if (!java.util.Objects.equals(cant != null ? cant + "|" + cantDrawWhere() : null, builtCant)) {
+            rebuild();
+            return;
+        }
         refresh();              // "restart needed" follows what System UI and the launcher report
         if (diag == null) return;
         if (foundView != null) {
@@ -1644,13 +1688,23 @@ public final class SettingsActivity extends Activity {
         StringBuilder b = new StringBuilder();
         String os = st.getString("systemui.os", st.getString("home.os", null));
         if (os != null) b.append(os).append("\n");
+        // The one thing that decides whether HyperLumen runs here at all. Reported whatever
+        // the logging switch says.
+        boolean sysNo = saysNo("systemui"), homeNo = saysNo("home");
+        if (sysNo || homeNo) {
+            b.append("\u2717 Liquid glass can't be drawn on this ROM: ").append(cantDrawGlass())
+                    .append("\nHyperLumen is switched off in ").append(cantDrawWhere()).append(".\n");
+            // Nothing was installed there, so there is nothing more to list for it.
+            if ((sysNo || !sys) && (homeNo || !home)) return b.toString().trim();
+        } else {
+            String can = st.getString("systemui.ability", st.getString("home.ability", ""));
+            if (can.startsWith("yes")) b.append("\u2713 Liquid glass: ").append(can.substring(Math.min(can.length(), 5))).append("\n");
+        }
         if (prefs != null && !b(Prefs.LOG_ON, true)) {
             return b.append("Diagnostics logging is off: switch it on below to see what was found.").toString();
         }
-        if (st.getString("systemui.native.glass", "").startsWith("yes")) {
-            b.append("\u2022 This HyperOS draws glass of its own: HyperLumen leaves those pieces to it\n");
-        }
-        if (sys) {
+        // (An app that switched itself off has no features to list: it was said above.)
+        if (sys && !sysNo) {
             found(b, "Notification cards", st.getString("systemui.notif", null), "hooked");
             String blend = st.getString("systemui.cc.blend_hook", null), tiles = st.getString("systemui.cc.tile_hooks", null);
             String pieces = st.getString("systemui.cc.views", null);
@@ -1671,10 +1725,10 @@ public final class SettingsActivity extends Activity {
             found(b, "Power menu", st.getString("systemui.power.watch", null), "ok");
             String island = st.getString("systemui.island.window", null);
             b.append(island != null ? "\u2713 Island\n" : "\u2026 Island: no island window seen on this ROM yet\n");
-        } else {
+        } else if (!sys) {
             b.append("\u2026 System UI hasn't reported: restart it with the button above\n");
         }
-        if (home) {
+        if (home && !homeNo) {
             found(b, "Folder icons", st.getString("home.home.folder", null), "hooked");
             found(b, "Opened folder's panel", st.getString("home.home.folder_panel", null), "panel on", "watching");
             found(b, "Dock", st.getString("home.home.dock_class", null), "hooked");
@@ -1682,7 +1736,7 @@ public final class SettingsActivity extends Activity {
             found(b, "App open and close motion", st.getString("home.home.motion", null), "hooked");
             String wall = st.getString("home.glass.wallpaper", null);
             if (wall != null) found(b, "Wallpaper for the launcher's glass", wall, "ok");
-        } else {
+        } else if (!home) {
             b.append("\u2026 The launcher hasn't reported: restart it with the button above\n");
         }
         return b.toString().trim();

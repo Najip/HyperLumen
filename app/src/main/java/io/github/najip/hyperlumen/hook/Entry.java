@@ -13,7 +13,11 @@ import io.github.libxposed.api.XposedModule;
  * LSPosed creates one Entry per hooked process. onPackageReady is called for every package
  * loaded there (SystemUI, then its control center plugin; or the launcher).
  *
- * Every feature installs inside its own try/catch: if HyperOS changed something, only that
+ * First comes one question about the ROM: can liquid glass be drawn here (see Ability)? If
+ * not, nothing is installed and the process runs as stock. Not asked by version: a ROM that
+ * can draw the glass is supported, whatever it is called.
+ *
+ * Then every feature installs inside its own try/catch: if HyperOS changed something, only that
  * feature is skipped (and reported in Diagnostics); SystemUI keeps working as stock.
  */
 public class Entry extends XposedModule {
@@ -48,7 +52,7 @@ public class Entry extends XposedModule {
                 if (!"com.android.systemui".equals(process) || sysuiDone) return;
                 sysuiDone = true;
                 Report.proc = "systemui";
-                common(ai);
+                if (!common(ai)) break;
                 safe("notifications", () -> NotifHook.install(cl, ai));
                 safe("panel frost", () -> PanelFrost.install(cl));
                 safe("lock screen", () -> LockHook.install(cl, ai));
@@ -60,7 +64,8 @@ public class Entry extends XposedModule {
                 break;
             case "miui.systemui.plugin":
                 // The plugin is also loaded in helper processes (e.g. :flashlight); only the main one.
-                if (!"com.android.systemui".equals(process)) return;
+                // And only where System UI itself was let in (see Ability).
+                if (!"com.android.systemui".equals(process) || !Ability.yes()) return;
                 safe("control center", () -> CcHook.install(cl, ai != null ? ai.sourceDir : null));
                 break;
             case "com.miui.home":
@@ -69,7 +74,7 @@ public class Entry extends XposedModule {
                 Report.proc = "home";
                 Backdrop.wallpaperMode = true;     // behind the dock and folders is the wallpaper
                 Tilt.launcher = true;
-                common(ai);
+                if (!common(ai)) break;
                 safe("launcher", () -> HomeHook.install(cl, ai));
                 safe("motion", () -> MotionHook.install(cl, ai));
                 safe("recents", () -> RecentsHook.install(cl));
@@ -81,8 +86,11 @@ public class Entry extends XposedModule {
         Find.closeAll();   // free DexKit's memory once hooks are in place
     }
 
-    /** Settings, framework info, native capability check, touch glow, app context. */
-    private void common(ApplicationInfo ai) {
+    /**
+     * Settings, what this ROM is and what it can do, the glass itself, the app's context.
+     * False when liquid glass can't be drawn on this ROM: nothing more is installed then.
+     */
+    private boolean common(ApplicationInfo ai) {
         // The settings first: whether anything is logged at all is one of them.
         Conf.init();
         Report.log("loaded on " + getFrameworkName() + " " + getFrameworkVersion() + ", API " + getApiVersion());
@@ -91,17 +99,25 @@ public class Entry extends XposedModule {
         // app compares it with the installed one: a process that is behind needs a restart.
         Report.put("build", io.github.najip.hyperlumen.BuildConfig.VERSION_NAME);
         Report.put("build_code", String.valueOf(io.github.najip.hyperlumen.BuildConfig.VERSION_CODE));
-        Find.init(ai);
         Report.put("os", Os.describe());
         safe("native", Native::resolve);
         safe("native glass", NativeGlass::install);
-        safe("touch", Highlight::installTouch);
-        safe("glass", Highlight::installGlass);
+        boolean can = false;
+        try {
+            can = Ability.check();
+        } catch (Throwable t) {
+            // Not found out is not "yes": nothing goes in, and the settings app is told why.
+            Report.error("ability", t);
+            Report.put("ability", "no: the check itself failed (" + t + ")");
+        }
+        final boolean able = can;
         try {
             X.hook(Instrumentation.class.getMethod("callApplicationOnCreate", Application.class), new X.Hook() {
                 @Override
                 public void after(X.Call c) {
+                    // Reported either way: "not supported here" has to reach the settings app too.
                     Report.attach((Context) c.args[0]);
+                    if (!able) return;
                     Backdrop.attach((Context) c.args[0], "systemui".equals(Report.proc));
                     if ("systemui".equals(Report.proc)) LockHook.context((Context) c.args[0]);
                 }
@@ -109,6 +125,10 @@ public class Entry extends XposedModule {
         } catch (Throwable t) {
             Report.error("context", t);
         }
+        if (!able) return false;
+        Find.init(ai);
+        safe("touch", Highlight::installTouch);
+        return true;
     }
 
     private static void safe(String what, Runnable r) {

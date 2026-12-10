@@ -190,6 +190,22 @@ final class GlassLayer {
     /** Draws that failed in a row. One odd frame must not cost the whole process its glass. */
     private static int drawFails;
 
+    /**
+     * Does this ROM's graphics engine build the glass shader? Null when it does, else why not.
+     * Asked once per process, before anything is installed (see Ability): it is built here
+     * exactly as every piece of glass builds its own later.
+     */
+    static String shaderProblem() {
+        try {
+            new RuntimeShader(GLASS_AGSL);
+            return null;
+        } catch (Throwable t) {
+            broken = true;
+            Report.error("glass shader", t);
+            return "its graphics engine doesn't build the glass shader";
+        }
+    }
+
     private RuntimeShader shader;
     private final Paint paint = new Paint();
     private Backdrop.Tex bound;

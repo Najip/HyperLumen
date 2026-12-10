@@ -16,7 +16,7 @@ android {
 
     defaultConfig {
         applicationId = "io.github.najip.hyperlumen"
-        minSdk = 33          // AGSL RuntimeShader needs Android 13; HyperOS 3 is Android 15/16
+        minSdk = 33          // AGSL RuntimeShader exists from Android 13. Whether a ROM is supported is asked at run time (hook/Ability)
         targetSdk = 35
         // CI stamps these (a time-based code, "v0.0.1-canary-<commit>"); local builds use the defaults.
         versionCode = System.getenv("HL_VERSION_CODE")?.toIntOrNull() ?: 2
