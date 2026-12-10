@@ -639,6 +639,9 @@ final class Highlight {
                 glassDrawn = g.draw(v, c, box.left + sx, box.top + sy, box.right + sx, box.bottom + sy,
                         radius, radius, strength(kind));
                 if (glassDrawn && kind == POWER) PowerHook.glassDrawn();
+                // Over the notification cards, the shade's clear button is glass over them,
+                // not a hole through them to the home screen (see Layered).
+                if (glassDrawn && kind == CLEAR) Layered.under(v, c, box, radius, sx, sy);
             }
             if (isPlate) plate((ImageView) v, glassDrawn);
         }

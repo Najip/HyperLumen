@@ -91,6 +91,15 @@ final class NotifHook {
         });
     }
 
+    /** A notification card's background seen in v's window (drawn there at least once), or null. */
+    static View anyCard(View v) {
+        View root = v.getRootView();
+        for (View bg : RIMS.keySet()) {
+            if (bg != null && bg.isAttachedToWindow() && bg.getRootView() == root) return bg;
+        }
+        return null;
+    }
+
     private static float lastExpand;
 
     /**
