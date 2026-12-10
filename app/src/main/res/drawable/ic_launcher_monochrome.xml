@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HyperLumen's icon in one colour (themed icons): the light and the tile. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M26.0,38.5 a12.5,12.5 0 1 0 25.0,0 a12.5,12.5 0 1 0 -25.0,0 Z"
+        android:fillColor="#FFFFFFFF" />
+    <path
+        android:pathData="M49,36 h16 a13,13 0 0 1 13,13 v16 a13,13 0 0 1 -13,13 h-16 a13,13 0 0 1 -13,-13 v-16 a13,13 0 0 1 13,-13 Z"
+        android:fillColor="#73FFFFFF" />
+    <path
+        android:pathData="M49,36 h16 a13,13 0 0 1 13,13 v16 a13,13 0 0 1 -13,13 h-16 a13,13 0 0 1 -13,-13 v-16 a13,13 0 0 1 13,-13 Z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.2" />
+</vector>
