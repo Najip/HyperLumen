@@ -401,12 +401,16 @@ jobs:
           TP_NOTE: ${{ needs.build.outputs.tp_note }}
           HL_MODE: ${{ needs.build.outputs.mode }}
           HL_TAG: ${{ needs.build.outputs.tag }}
-          APK_NAME: ${{ needs.build.outputs.apk }}
           HL_VERSION_CODE: ${{ needs.build.outputs.version_code }}
         run: |
           set -euo pipefail
           # The artifact is the bare APK (archive: false), which gh run download can't handle,
           # so fetch it through the API. Older zipped artifacts are unpacked.
+          # The APK's name is read off this run's artifacts, not handed over by the build job:
+          # GitHub drops a job output that contains the text of any secret, and the name
+          # ("hyperlumen-...") does as soon as the key's alias is a word like "hyperlumen".
+          APK_NAME=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q '.artifacts[].name' | grep -E '\.apk$' | head -n1)
+          [[ -n "$APK_NAME" ]] || { echo "::error::this run has no APK artifact"; exit 1; }
           id=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" -q ".artifacts[] | select(.name == \"$APK_NAME\") | .id" | head -n1)
           [[ -n "$id" ]] || { echo "::error::APK artifact $APK_NAME not found"; exit 1; }
           APK_PATH="$RUNNER_TEMP/$APK_NAME"
