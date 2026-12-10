@@ -11,7 +11,7 @@ blur hook and the screen-capture call in Backdrop.java (captureDisplay with our 
 Xiaomi's shade layers left out) follow HyperSpring's CcGlass.java.
 
 This product includes libxposed/service (https://github.com/libxposed/service), unmodified
-(fetched for each build, see third_party/libxposed-service), licensed under the Apache License,
+(a git submodule, see third_party/libxposed-service), licensed under the Apache License,
 Version 2.0.
 
 This product uses DexKit (https://github.com/LuckyPray/DexKit), Copyright LuckyPray,

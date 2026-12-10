@@ -11,7 +11,7 @@
 # (.github/scripts/version_code.sh), so any build installs over any earlier one. Release notes carry
 # "versionCode: N", which the updater compares with the installed app. Also checks the AGSL shaders.
 #
-# Third-party source (libxposed service) is fetched for each build, the newest upstream commit by default.
+# Third-party source (libxposed service) is a git submodule; a build takes its newest upstream commit by default.
 # If the app doesn't build with it, the build is done again with the last version that did; every version a
 # build worked with is saved once on the "third-party" release (.github/scripts/third_party.py).
 #
@@ -93,6 +93,7 @@ jobs:
       tp_asset: ${{ steps.tp.outputs.tp_asset }}
       tp_short: ${{ steps.tp.outputs.tp_short }}
       tp_note: ${{ steps.tp.outputs.tp_note }}
+      signed: ${{ steps.key.outputs.signed }}
     env:
       SELF_HOSTED: ${{ needs.pick.outputs.runner == 'self-hosted' }}
     steps:
@@ -257,6 +258,7 @@ jobs:
           cache-disabled: ${{ env.SELF_HOSTED == 'true' }}
 
       - name: Signing key
+        id: key
         shell: bash
         env:
           KS: ${{ secrets.HL_KEYSTORE_B64 }}
@@ -264,12 +266,16 @@ jobs:
           if [ -n "$KS" ]; then
             echo "$KS" | base64 -d > "$RUNNER_TEMP/release.jks"
             echo "HL_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "Using release key"
           else
-            echo "No HL_KEYSTORE_B64 secret: debug signing"
+            # Such a build can't be installed over a release-signed one: it stays an artifact
+            # of this run and is not published (see the publish job).
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::No HL_KEYSTORE_B64 secret: debug signing, and nothing is published"
           fi
 
-      # Not kept in this repository: the newest upstream commit, or the pinned one
+      # The submodule: at upstream's newest commit, or at the pinned one
       # (third_party/libxposed-service/track). The last saved working version if upstream is unreachable.
       - name: Third-party sources
         shell: bash
@@ -341,7 +347,9 @@ jobs:
     name: Publish ${{ needs.build.outputs.mode }} ${{ needs.build.outputs.tag }}
     needs: build
     # Canary releases only come from main (a manual canary run of another branch stays an artifact).
-    if: needs.build.outputs.mode != 'ci' || github.ref == 'refs/heads/main'
+    # Nothing is published without the release key: the app's updater would offer a build that
+    # can't be installed over the one on the phone.
+    if: needs.build.outputs.signed == 'true' && (needs.build.outputs.mode != 'ci' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       # All history: the release notes list the commits since the previous tag.

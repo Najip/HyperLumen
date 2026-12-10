@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Third-party source that is fetched for each build instead of being kept in this repository.
+"""Third-party source: a git submodule, and which commit of it a build uses.
 
-One library so far: libxposed service, into third_party/libxposed-service/upstream (ignored by
-git). A git submodule would be the usual way, but this repository uses SHA-256 object names and
-libxposed/service SHA-1 ones, and git cannot link the two. So the link is two small files next
-to the library's build file: "source" (where it comes from, and a pinned commit) and "track"
-(one word: fresh or pinned). On your own machine: python3 .github/scripts/third_party.py prepare
+One library so far: libxposed service, the submodule third_party/libxposed-service/upstream.
+The commit the submodule points at is the pinned one. "track", next to the library's build
+file, holds one word: fresh or pinned.
 
   prepare    get the source: the newest upstream commit (fresh) or the pinned one. If upstream
              can't be reached, the newest saved working version.
@@ -16,9 +14,10 @@ to the library's build file: "source" (where it comes from, and a pinned commit)
 
 Working versions are kept as release assets and not as commits: upstream's history has
 workflow files in it, which a workflow's own token may not push, and nothing has to be
-committed in anyone's name this way.
+committed in anyone's name this way. Moving the pin itself is a commit made on purpose.
 
 Needs git and python3 only. GH_TOKEN / GITHUB_REPOSITORY are used to read the saved versions.
+On your own machine "git submodule update --init" is all a build needs (the pinned commit).
 """
 import json
 import os
@@ -51,13 +50,10 @@ def git(*args, cwd=UP, check=True):
 
 
 def settings():
-    out = {}
-    with open(os.path.join(LIB, "source")) as f:
-        for line in f:
-            line = line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, v = line.split("=", 1)
-                out[k.strip()] = v.strip()
+    path = os.path.relpath(UP, ROOT)
+    out = {"repo": git("config", "-f", ".gitmodules", "submodule." + path + ".url", cwd=ROOT),
+           # The commit the submodule points at in the commit being built.
+           "commit": git("ls-tree", "HEAD", path, cwd=ROOT).split()[2]}
     with open(os.path.join(LIB, "track")) as f:
         out["track"] = f.read().strip() or "fresh"
     return out
@@ -68,8 +64,8 @@ def complete():
 
 
 def current():
-    """The commit in upstream/ right now (a clone, or an unpacked saved version)."""
-    if os.path.isdir(os.path.join(UP, ".git")):
+    """The commit in upstream/ right now (the submodule, or an unpacked saved version)."""
+    if os.path.exists(os.path.join(UP, ".git")):
         return git("rev-parse", "HEAD")
     try:
         with open(os.path.join(UP, "SOURCE")) as f:
@@ -81,17 +77,18 @@ def current():
     return ""
 
 
-def checkout(repo, commit):
-    """upstream/ = repo at commit ("" = its newest). Returns the commit."""
-    if not os.path.isdir(os.path.join(UP, ".git")):
-        shutil.rmtree(UP, ignore_errors=True)
+def checkout(commit):
+    """upstream/ = the submodule at commit ("" = upstream's newest). Returns the commit."""
+    path = os.path.relpath(UP, ROOT)
+    if not os.path.exists(os.path.join(UP, ".git")):
+        shutil.rmtree(UP, ignore_errors=True)       # (what a fallback may have unpacked there)
         os.makedirs(UP)
-        git("init", "-q")
-        git("remote", "add", "origin", repo)
+    git("submodule", "update", "--init", "--force", "--", path, cwd=ROOT)
     if not commit:
         commit = git("ls-remote", "origin", "HEAD").split()[0]
-    git("fetch", "-q", "--depth", "1", "origin", commit)
-    git("checkout", "-q", "--detach", "FETCH_HEAD")
+    if git("rev-parse", "HEAD") != commit:
+        git("fetch", "-q", "origin", commit)
+        git("checkout", "-q", "--detach", "FETCH_HEAD")
     if not complete():
         raise RuntimeError("upstream at " + commit[:7] + " no longer has " + ", ".join(PARTS))
     return git("rev-parse", "HEAD")
@@ -160,7 +157,7 @@ def prepare():
     s = settings()
     fresh = s["track"] != "pinned"
     try:
-        commit = checkout(s["repo"], "" if fresh else s["commit"])
+        commit = checkout("" if fresh else s["commit"])
         say("%s %s, %s" % (NAME, commit[:7], "the newest upstream commit" if fresh else "the pinned commit"))
         remember(commit=commit, note="%s %s (%s)" % (NAME, commit[:7], "newest upstream" if fresh else "pinned"), fell_back="")
     except Exception as e:
@@ -188,7 +185,7 @@ def fallback():
         return 0
     if have != s["commit"]:
         try:
-            commit = checkout(s["repo"], s["commit"])
+            commit = checkout(s["commit"])
             say("build failed with %s: trying again with the pinned commit, %s" % (have[:7], commit[:7]))
             remember(commit=commit, note="%s %s (pinned: %s did not build)" % (NAME, commit[:7], have[:7]), fell_back=have[:7])
             return 0

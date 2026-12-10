@@ -8,6 +8,3 @@ local.properties
 *.keystore
 __pycache__/
 *.pyc
-
-# Third-party sources are fetched for each build (.github/scripts/third_party.py), never committed.
-third_party/*/upstream/

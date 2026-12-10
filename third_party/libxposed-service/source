@@ -1,4 +1,0 @@
-# Where libxposed service comes from, and the commit a "pinned" build uses (also the fallback
-# of last resort). Read by .github/scripts/third_party.py.
-repo=https://github.com/libxposed/service.git
-commit=0cfe0a4cd099f030f47251a6d5b35e259ec219c8
