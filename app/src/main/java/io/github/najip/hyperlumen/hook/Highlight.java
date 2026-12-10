@@ -751,6 +751,7 @@ final class Highlight {
         private final RectF iconRect = new RectF();
         private float dl, dt, dr, db;
         private int iconCount;
+        private boolean listWindow;
         /** PANEL: how visible the icons it wraps are right now (they fade in as a folder opens). */
         private float panelAlpha = 1f;
 
@@ -1169,9 +1170,12 @@ final class Highlight {
         private boolean wrapIcons(android.view.ViewGroup host, float dp, boolean pictures) {
             iconCount = 0;
             panelAlpha = 0f;
-            collectIcons(host, 0f, 0f, 0, pictures);
+            listWindow = false;
+            collectIcons(host, 0f, 0f, 0, pictures, 0f, host.getHeight());
             if (iconCount == 0) return false;
-            float padX = (pictures ? 14 : 16) * dp, padY = (pictures ? 13 : 16) * dp;
+            // (A scrolling list's window already has some room around the icons at rest: with
+            // less added, the panel is the size it is for a folder that doesn't scroll.)
+            float padX = (pictures ? 14 : 16) * dp, padY = (pictures ? 13 : listWindow ? 10 : 16) * dp;
             // Never wider than the host less a margin: a floating shape, not an edge-to-edge band
             // (the dock's icons sit close to the screen's edges).
             float edge = (pictures ? 7 : 10) * dp;
@@ -1185,11 +1189,26 @@ final class Highlight {
             return box.width() > 0f && box.height() > 0f;
         }
 
-        private void collectIcons(android.view.ViewGroup g, float ox, float oy, int depth, boolean pictures) {
+        /**
+         * top..bottom = the part of g one can see, in the host's coordinates (an opened folder
+         * only). A folder with more icons than fit scrolls: its list moves the icons themselves
+         * and cuts them off at its own edges. Measured as they are, the shape followed them up
+         * and down, over the folder's name and off the list's end. So an icon counts only as
+         * far as it shows, and a list that scrolls counts as a whole: the panel is the list's
+         * window, and holds still while the icons move in it.
+         */
+        private void collectIcons(android.view.ViewGroup g, float ox, float oy, int depth, boolean pictures,
+                float top, float bottom) {
+            int before = iconCount;
+            boolean scrolls = !pictures && depth > 0 && (g.canScrollVertically(1) || g.canScrollVertically(-1));
             for (int i = 0; i < g.getChildCount(); i++) {
                 View ch = g.getChildAt(i);
                 if (ch.getVisibility() != View.VISIBLE || ch.getWidth() <= 0) continue;
                 float l = ox + ch.getLeft(), t = oy + ch.getTop();
+                if (!pictures && (t + ch.getHeight() <= top || t >= bottom)) {
+                    scrolls = true;                     // scrolled out of sight
+                    continue;
+                }
                 if (isIcon(ch)) {
                     // Where the layout has it, not where its own animation does: a pressed or
                     // dragged icon must not make the shape twitch. For an opened folder this
@@ -1220,6 +1239,11 @@ final class Highlight {
                             }
                         }
                     }
+                    if (!pictures && (it < top || ib > bottom)) {
+                        scrolls = true;                 // cut off at the list's edge
+                        it = Math.max(it, top);
+                        ib = Math.min(ib, bottom);
+                    }
                     if (iconCount == 0) {
                         dl = il; dt = it; dr = ir; db = ib;
                     } else {
@@ -1227,8 +1251,14 @@ final class Highlight {
                     }
                     iconCount++;
                 } else if (ch instanceof android.view.ViewGroup && depth < (pictures ? 3 : 5)) {
-                    collectIcons((android.view.ViewGroup) ch, l - ch.getScrollX(), t - ch.getScrollY(), depth + 1, pictures);
+                    collectIcons((android.view.ViewGroup) ch, l - ch.getScrollX(), t - ch.getScrollY(), depth + 1, pictures,
+                            Math.max(top, t), Math.min(bottom, t + ch.getHeight()));
                 }
+            }
+            if (scrolls && iconCount > before) {
+                dt = Math.min(dt, top);
+                db = Math.max(db, bottom);
+                listWindow = true;
             }
         }
 
