@@ -66,8 +66,25 @@ final class Highlight {
     /** This launcher tells us when a folder opens (panelOpening has been called at least once). */
     private static boolean openSignals;
 
-    /** The folder this panel sits in started opening: the bloom runs from this very moment. */
-    static void panelOpening(View v) {
+    /** An opened folder's layer -> the view inside it that holds the folder's icons. */
+    private static final Map<View, java.lang.ref.WeakReference<View>> PANEL_CONTENT = new WeakHashMap<>();
+
+    /**
+     * An opened folder's panel. It is drawn in layer (the whole folder layer, behind everything
+     * in it) and shaped around the icons inside content: see RimDrawable's panel section.
+     */
+    static void attachPanel(View layer, View content) {
+        if (layer == null || content == null) return;
+        PANEL_CONTENT.put(layer, new java.lang.ref.WeakReference<>(content));
+        attach(layer, PANEL);
+    }
+
+    /**
+     * The folder shown in this layer started opening: the panel leaves its icon this very moment.
+     * icon = the folder icon it was opened from, if the launcher said (else the layer's own copy
+     * of it is looked for).
+     */
+    static void panelOpening(View v, View icon) {
         openSignals = true;
         Spec s = TRACKED.get(v);
         RimDrawable o = s != null ? s.overlay : null;
@@ -75,21 +92,49 @@ final class Highlight {
             long now = android.os.SystemClock.uptimeMillis();
             // Several hooks tell us about the same opening (the tap, then openFolder twice):
             // the first one is the start, the rest are the same event.
-            if (now - o.panelOpenAt < 250 && o.panelCloseAt == 0) return;
+            if (now - o.panelOpenAt < 600 && o.panelCloseAt == 0) {
+                if (icon != null && o.opened == null) o.opened = new java.lang.ref.WeakReference<>(icon);
+                return;
+            }
+            o.fly(now, true);
+            o.opened = icon != null ? new java.lang.ref.WeakReference<>(icon) : null;
             o.panelOpenAt = now;
             o.panelCloseAt = 0;
-            // Not "now": the first draw is recognised by its distance from the last one.
             Report.event("folder: open signal");
             v.invalidate();
         }
     }
 
-    /** The folder this panel sits in is closing: shrink and fade the panel out. */
+    /**
+     * Before every frame of the launcher's window. The panel is drawn in the folder layer, and
+     * the layer is not redrawn when something inside it changes: so while the panel shows,
+     * this looks at the folder's icons, and has it drawn again when they moved, faded or left
+     * (a folder closed by a way nobody told us about takes its panel with it). With no panel
+     * on screen it is two field reads, and four times a second a look whether a folder is
+     * showing without one.
+     */
+    static void panelWatch(View layer) {
+        Spec s = TRACKED.get(layer);
+        RimDrawable o = s != null ? s.overlay : null;
+        if (o == null || o.panelFlying) return;                 // (flying, it redraws itself)
+        long now = android.os.SystemClock.uptimeMillis();
+        if (!o.panelShown) {
+            if (now - o.panelWatched < 250 || now - o.panelLastDraw < 1000) return;
+            o.panelWatched = now;
+            if (o.folderShowing(layer)) layer.invalidate();
+            return;
+        }
+        if (o.contentState(layer) != o.panelDrawnState) layer.invalidate();
+    }
+
+    /** The folder shown in this layer is closing: the panel goes back into its icon. */
     static void panelClosing(View v) {
         Spec s = TRACKED.get(v);
         RimDrawable o = s != null ? s.overlay : null;       // the panel animation lives there
         if (o != null && o.panelCloseAt == 0) {
-            o.panelCloseAt = android.os.SystemClock.uptimeMillis();
+            long now = android.os.SystemClock.uptimeMillis();
+            o.fly(now, false);
+            o.panelCloseAt = now;
             Report.event("folder: close signal");
             v.invalidate();
         }
@@ -533,7 +578,16 @@ final class Highlight {
             // layer, so any fill would cover it: the island only gets the lit edge.
             if (kind == ISLAND) return;
             float dp = v.getResources().getDisplayMetrics().density;
+            if (kind == PANEL) {
+                try {
+                    panelTick(v, android.os.SystemClock.uptimeMillis());
+                } catch (Throwable t) {
+                    Report.error("folder panel", t);
+                }
+            }
             float radius = shape(v, dp);
+            // (Whatever is decided below: a flying panel asks for its next frame itself.)
+            if (kind == PANEL && panelFlying) v.postInvalidateOnAnimation();
             // Small things (icons, glyphs, labels) are content, not glass pieces.
             float min = kind == ISLAND ? 28 * dp : 36 * dp;
             if (box.width() < min || box.height() < min) return;
@@ -547,7 +601,9 @@ final class Highlight {
             ViewParent p = v.getParent();
             for (int i = 0; i < 4 && p instanceof View; i++, p = p.getParent()) {
                 Spec ps = TRACKED.get((View) p);
-                if (ps != null && ps.overlay != null && ps.overlay.glassDrawn) {
+                // (A folder layer is not a piece: its panel is one shape somewhere in it. The
+                // folder's own icon, shown in that layer while it opens and closes, keeps its glass.)
+                if (ps != null && ps.kind != PANEL && ps.overlay != null && ps.overlay.glassDrawn) {
                     delegated = true;
                     return;
                 }
@@ -568,51 +624,7 @@ final class Highlight {
             if (isPlate) {
                 a = plateOpacity((ImageView) v);
             } else if (kind == PANEL) {
-                long now = android.os.SystemClock.uptimeMillis();
-                // A fresh open = the panel starts drawing again after a pause. (Watching the
-                // layer's visibility missed reopens: this launcher keeps the folder layer
-                // attached and visible between folders, so only the very first open bloomed.)
-                // Usually panelOpening was already told the exact start (Launcher.openFolder,
-                // a moment before the first draw): keep that earlier start, so the bloom runs
-                // while the icons fly in instead of starting late and dragging behind them.
-                //
-                // Only where nobody tells us, though. On a launcher that does, a pause means
-                // nothing: an open folder is simply still until something in it moves, and
-                // taking that next draw for a new opening made the panel vanish and bloom
-                // again in the middle of an open folder. There, the one case left is a panel
-                // that was closed (it has faded out) and draws again a good while later.
-                boolean paused = now - panelLastDraw > 300;
-                if (paused && now - panelOpenAt > 500
-                        && (!openSignals || (panelCloseAt > 0 && now - panelCloseAt > 1000))) {
-                    panelOpenAt = now;
-                    panelCloseAt = 0;
-                    Report.event("folder: panel drawn without an open signal");
-                } else if (paused && now - panelOpenAt <= 500) {
-                    Report.event("folder: panel's first draw, " + (now - panelOpenAt) + " ms after the open signal");
-                }
-                panelLastDraw = now;
-                if (panelCloseAt > 0) {
-                    // The folder is closing: shrink and fade, roughly with the flying icons.
-                    float out = Math.min(1f, (now - panelCloseAt) / 240f);
-                    out = 1f - (1f - out) * (1f - out);
-                    box.inset(box.width() * 0.30f * out, box.height() * 0.30f * out);
-                    // Not tied to the icons here: the launcher hides the grid's own icons the
-                    // moment the flight back starts, which made the panel vanish at once.
-                    a = 1f - out;
-                    if (out < 1f) v.postInvalidateOnAnimation();
-                } else {
-                    float bloom = panelOpenAt == 0 ? 1f : Math.min(1f, (now - panelOpenAt) / 300f);
-                    bloom = 1f - (1f - bloom) * (1f - bloom);
-                    if (bloom < 1f) {
-                        box.inset(box.width() * 0.30f * (1f - bloom), box.height() * 0.30f * (1f - bloom));
-                        v.postInvalidateOnAnimation();
-                    }
-                    // While the icons fly in, the grid's own icons are still hidden (the flying
-                    // ones are copies), so following their alpha kept the panel invisible until
-                    // they landed: that was the remaining delay. For the first 600 ms the bloom
-                    // alone decides; after that the panel follows the icons again.
-                    a = bloom * (now - panelOpenAt < 600 ? 1f : panelAlpha);
-                }
+                a = panelA;                                     // shape() worked it out with the box
             } else if (kind == POWER) {
                 a = powerAlpha(v);
             }
@@ -741,14 +753,414 @@ final class Highlight {
         private int iconCount;
         /** PANEL: how visible the icons it wraps are right now (they fade in as a folder opens). */
         private float panelAlpha = 1f;
-        // PANEL: our own open and close animation. HyperOS 3 doesn't animate the folder's own
-        // grid at all - the flying icons of its transition are copies drawn by an overlay while
-        // the grid snaps in and out - so a panel can only move by animating itself: in over
-        // 300 ms from small and transparent, and out again when the folder starts to close
-        // (HomeHook tells us through panelClosing).
+
+        // ---------------------------------------------------------------- an opened folder's panel
+        //
+        // Like iOS: the folder's own icon grows into the panel, and the panel goes back into it.
+        //
+        // What this launcher does by itself when a folder opens (read off a screen recording of
+        // HyperOS 3, frame by frame, and off its folder layer in Diagnostics): the folder layer
+        // holds a copy of the folder's icon, in the icon's place on screen. The copy's nine
+        // little previews fly out to where the first nine icons of the folder will be, on a
+        // spring, and fly back on closing; the folder's real icons stay hidden meanwhile and
+        // take over once the copies have landed. The copy is drawn before the folder's own view.
+        //
+        // The panel used to be drawn inside that view, around the real icons wherever their
+        // own (slower) animation had them, and shrunk some more by an animation of ours. So it
+        // came after the flying icons, smaller than them, on top of them (it is glass: what is
+        // under it is covered), and on closing it shrank towards its own middle, not the icon.
+        //
+        // Now it is one shape of our own, drawn in the folder layer behind everything in it:
+        //
+        //   - It is the folder icon's plate at one end (the icon the launcher opened the folder
+        //     from, else the layer's copy of it; read each frame, wherever HyperOS has it), and
+        //     the shape around the folder's icons at rest at the other. In between it is on a
+        //     spring of its own, like HyperOS's.
+        //   - Opening, the spring is about twice as quick as the icons' own: the panel is in
+        //     place before they land in it.
+        //   - Closing, it is a little slower than theirs (0.24 s, as measured), so the icons
+        //     are inside it all the way back, and it fades into the icon's plate at the end.
+        //   - Once open, it is the shape around the icons where the layout has them, placed
+        //     as the folder's view is on screen, and as visible as the icons are. A look
+        //     before every frame (Highlight.panelWatch) has it drawn again when that changes.
+        //
+        // Where no folder icon is found (another launcher version), it grows from its own
+        // middle and fades in, as it always did.
+        private static final float OPEN_RESPONSE = 0.14f, CLOSE_RESPONSE = 0.28f;
+        /** After this long an opening is over: the panel follows the real icons from here. */
+        private static final long SETTLE_MS = 450, BLEND_MS = 120;
         long panelOpenAt;
         long panelCloseAt;
         long panelLastDraw;
+        /** The flight: 0 = in the folder's icon, 1 = open. A critically damped spring from (pFrom, pVel) to pTo. */
+        private float pFrom, pVel, pTo, pOmega = 1f;
+        private long pAt;
+        /** This flight began with no panel on screen: it fades in over its first frames. */
+        private boolean pFade;
+        private float panelA;
+        boolean panelFlying;
+        /** The panel was drawn (not empty, not see-through) the last time its shape was worked out. */
+        boolean panelShown;
+        /** What the folder's icons looked like when the open panel was last drawn (see contentState). */
+        int panelDrawnState;
+        long panelWatched;
+        /** The folder icon this opening came from, as the launcher told us. */
+        java.lang.ref.WeakReference<View> opened;
+        private final RectF rest = new RectF(), restKept = new RectF(), drawnKept = new RectF(), inContent = new RectF();
+        private final RectF icon = new RectF(), iconKept = new RectF();
+        private float iconKeptRadius;
+        private boolean fromSaid, backSaid;
+        private final Matrix m2 = new Matrix();
+        private static boolean copySaid;
+
+        private float flightP(long now) {
+            if (pAt == 0) return pTo;
+            float t = (now - pAt) / 1000f, a = pFrom - pTo, b = pVel + pOmega * a;
+            return pTo + (a + b * t) * (float) Math.exp(-pOmega * t);
+        }
+
+        private float flightV(long now) {
+            if (pAt == 0) return 0f;
+            float t = (now - pAt) / 1000f, a = pFrom - pTo, b = pVel + pOmega * a;
+            return (b - pOmega * (a + b * t)) * (float) Math.exp(-pOmega * t);
+        }
+
+        /** A folder opens (or closes): the spring turns round from wherever it is right now. */
+        void fly(long now, boolean open) {
+            float p, vel = 0f;
+            if (open) {
+                // From its icon, unless it was on its way back there: then from where it is.
+                boolean back = panelCloseAt > 0 && pAt != 0;
+                p = back ? flightP(now) : 0f;
+                if (back) vel = flightV(now);
+                if (p < 0.05f) {                        // a new opening, maybe of another folder
+                    iconKept.setEmpty();
+                    drawnKept.setEmpty();
+                    restKept.setEmpty();
+                }
+                fromSaid = false;
+            } else {
+                p = pAt != 0 ? flightP(now) : 0f;       // (closing with nothing ever opened: stays shut)
+                vel = flightV(now);
+                backSaid = false;
+            }
+            pFrom = Math.max(0f, Math.min(1f, p));
+            pVel = vel;
+            pTo = open ? 1f : 0f;
+            pOmega = (float) (2 * Math.PI / (open ? OPEN_RESPONSE : CLOSE_RESPONSE));
+            pAt = now;
+            pFade = open && pFrom < 0.05f;
+        }
+
+        /** Once per drawn frame, before the shape is worked out. */
+        private void panelTick(View layer, long now) {
+            // Where nobody tells us about folders opening, the panel drawing again after a
+            // pause is an opening. On a launcher that does tell us, a pause means nothing (an
+            // open folder is simply still until something in it moves); there the one case
+            // left is a folder showing a good while after its panel was sent back (it was
+            // opened, or never closed, by a way nobody told us about).
+            boolean paused = now - panelLastDraw > 300;
+            if (paused && now - panelOpenAt > 500
+                    && (!openSignals || (panelCloseAt > 0 && now - panelCloseAt > 1000))
+                    && folderShowing(layer)) {
+                fly(now, true);
+                opened = null;
+                panelOpenAt = now;
+                panelCloseAt = 0;
+                Report.event("folder: panel drawn without an open signal");
+            } else if (paused && now - panelOpenAt <= 500 && panelCloseAt == 0) {
+                Report.event("folder: panel's first draw, " + (now - panelOpenAt) + " ms after the open signal");
+            }
+            panelLastDraw = now;
+        }
+
+        private View panelContent(View layer) {
+            java.lang.ref.WeakReference<View> ref = PANEL_CONTENT.get(layer);
+            View content = ref != null ? ref.get() : null;
+            return content instanceof android.view.ViewGroup && layer instanceof android.view.ViewGroup
+                    && content.isAttachedToWindow() ? content : null;
+        }
+
+        /** A folder is on screen in this layer: its view is shown, with icons one can see. (Changes box.) */
+        boolean folderShowing(View layer) {
+            View content = panelContent(layer);
+            if (content == null || !content.isShown() || alphaUpTo(content, layer) < 0.5f) return false;
+            float dp = content.getResources().getDisplayMetrics().density;
+            return wrapIcons((android.view.ViewGroup) content, dp, false) && panelAlpha > 0.5f;
+        }
+
+        /**
+         * The folder's icons as one number: how many one can see, where the layout has them,
+         * how visible, and where their view is. Different number = the open panel is out of
+         * date. (Changes box.)
+         */
+        int contentState(View layer) {
+            View content = panelContent(layer);
+            if (content == null || !content.isShown()) return 0;
+            float dp = content.getResources().getDisplayMetrics().density;
+            if (!wrapIcons((android.view.ViewGroup) content, dp, false)) return 1;
+            return stateNow(content, layer);
+        }
+
+        /** Right after wrapIcons (the icons one can see): see contentState. */
+        private int stateNow(View content, View layer) {
+            int h = iconCount;
+            h = 31 * h + Math.round(dl);
+            h = 31 * h + Math.round(dt);
+            h = 31 * h + Math.round(dr);
+            h = 31 * h + Math.round(db);
+            h = 31 * h + Math.round(panelAlpha * 20f);
+            h = 31 * h + Math.round(alphaUpTo(content, layer) * 20f);
+            h = 31 * h + Math.round(content.getTranslationX()) + 7 * Math.round(content.getTranslationY());
+            h = 31 * h + Math.round(content.getScaleX() * 200f);
+            return h == 0 || h == 1 ? 2 : h;
+        }
+
+        /** How see-through v is made by itself and the views between it and layer (1 = not at all). */
+        private static float alphaUpTo(View v, View layer) {
+            float a = 1f;
+            Object w = v;
+            for (int up = 0; w instanceof View && w != layer && up < 8; w = ((View) w).getParent(), up++) {
+                a *= ((View) w).getAlpha();
+            }
+            return a;
+        }
+
+        /**
+         * box = where the panel is this frame, in the layer's own coordinates; panelA = how
+         * solid; returns its corner radius. Nothing but the time and the views is looked at, so
+         * asking twice in a frame (the glass, then the overlay) gives the same answer.
+         */
+        private float panelShape(View layer, float dp) {
+            panelA = 0f;
+            panelFlying = false;
+            panelShown = false;
+            float radius = 0f;
+            try {
+                radius = panelBox(layer, dp);
+            } catch (Throwable t) {
+                // No panel rather than a failing draw: this runs inside the hook all glass goes through.
+                Report.error("folder panel shape", t);
+                box.setEmpty();
+                panelFlying = false;
+            }
+            if (box.isEmpty() || panelA <= 0.01f) panelA = 0f;
+            else panelShown = true;
+            return radius;
+        }
+
+        private float panelBox(View layer, float dp) {
+            View content = panelContent(layer);
+            if (content == null) {
+                box.setEmpty();
+                return 0f;
+            }
+            if (pAt == 0) {                             // no folder has been opened yet
+                box.setEmpty();
+                return 0f;
+            }
+            long now = android.os.SystemClock.uptimeMillis();
+            boolean closing = panelCloseAt > 0;
+            long open = now - panelOpenAt;
+            float p = Math.max(0f, Math.min(1f, flightP(now)));
+
+            // Where the panel rests: around the folder's icons where the layout has them
+            // (while a folder opens they are already there, see-through). Closing, it is the
+            // shape the panel last had while open: the launcher takes the icons away at once.
+            boolean got = content.isShown() && wrapIcons((android.view.ViewGroup) content, dp, false);
+            int state = got ? stateNow(content, layer) : 0;
+            float seen = panelAlpha;
+            if (got) {
+                inContent.set(box);
+                got = layoutToLayer(content, layer, box);
+            }
+            if (closing) rest.set(!drawnKept.isEmpty() ? drawnKept : restKept);
+            else if (got) rest.set(box);
+            else rest.setEmpty();
+            if (got && !closing) restKept.set(box);
+            if (rest.isEmpty()) {
+                // No icons (yet): no panel. A folder that has just been opened may not have
+                // been laid out: look again on the next frames.
+                panelFlying = !closing && open < 1000;
+                box.setEmpty();
+                return 0f;
+            }
+            float restRadius = Math.min(Math.min(rest.width(), rest.height()) * 0.2f, 36f * dp);
+
+            if (!closing && open >= SETTLE_MS && p > 0.995f) {
+                // Open: the same shape, placed as the folder's view is on screen right now
+                // (HyperOS may move the whole folder), and as visible as its icons are. Eased
+                // into from the resting place, should the two differ.
+                box.set(inContent);
+                if (!mapToLayer(content, layer, box)) {
+                    box.setEmpty();
+                    return 0f;
+                }
+                panelDrawnState = state;
+                float k = Math.min(1f, (open - SETTLE_MS) / (float) BLEND_MS);
+                if (k < 1f) lerp(rest, box, k, box);
+                drawnKept.set(box);
+                // For its first moments the real icons may still be on their way in: solid
+                // meanwhile, and one more frame after that to see how visible they really are.
+                panelFlying = open < 650;
+                panelA = open < 600 ? 1f : seen * alphaUpTo(content, layer);
+                return Math.min(Math.min(box.width(), box.height()) * 0.2f, 36f * dp);
+            }
+
+            // On its way: between the folder's icon and the resting shape.
+            float iconRadius;
+            int found = iconPlate((android.view.ViewGroup) layer, content, dp);
+            if (found != 0) {
+                iconKept.set(icon);
+                iconRadius = iconKeptRadius = Math.min(Math.min(icon.width(), icon.height()) * 0.25f, 22f * dp);
+                if (!fromSaid && !closing) {
+                    fromSaid = true;
+                    Report.event("folder: panel leaves " + (found == 1 ? "the folder's icon" : "the layer's copy of the folder's icon")
+                            + " (" + Math.round(icon.width() / dp) + "x" + Math.round(icon.height() / dp) + " at "
+                            + Math.round(icon.left / dp) + "," + Math.round(icon.top / dp) + ") for "
+                            + Math.round(rest.width() / dp) + "x" + Math.round(rest.height() / dp) + " at "
+                            + Math.round(rest.left / dp) + "," + Math.round(rest.top / dp) + " (dp)");
+                }
+            } else if (!iconKept.isEmpty()) {
+                icon.set(iconKept);                     // not there this frame: where it last was
+                iconRadius = iconKeptRadius;
+            } else {
+                // No icon to come from: from its own middle, as it always did.
+                icon.set(rest);
+                icon.inset(rest.width() * 0.30f, rest.height() * 0.30f);
+                iconRadius = restRadius;
+                if (!fromSaid && !closing && now - pAt > 80) {
+                    fromSaid = true;
+                    Report.event("folder: no folder icon to come from, the panel grows from its own middle");
+                }
+            }
+            lerp(icon, rest, p, box);
+            boolean fromIcon = found != 0 || !iconKept.isEmpty();
+            if (closing) {
+                panelFlying = p > 0.002f && now - panelCloseAt < 1500;
+                // Into the icon's plate at the end (that one is glass too), and then gone.
+                panelA = !panelFlying ? 0f : fromIcon ? Math.min(1f, p / 0.08f) : p;
+                if (!panelFlying && !backSaid) {
+                    backSaid = true;
+                    Report.event("folder: panel back in the icon, " + (now - panelCloseAt) + " ms after the close signal");
+                }
+            } else {
+                panelFlying = true;
+                // The icon may not be in its place on the very first frame: nothing for a
+                // moment rather than a panel in the wrong one.
+                panelA = !fromIcon && now - pAt < 50 ? 0f
+                        : (pFade ? Math.min(1f, (now - pAt) / 60f) : 1f) * (fromIcon ? 1f : p);
+                if (!copySaid && now - pAt > 60) {
+                    copySaid = true;
+                    describeCopy((android.view.ViewGroup) layer, content, dp);
+                }
+            }
+            return iconRadius + (restRadius - iconRadius) * p;
+        }
+
+        private static void lerp(RectF a, RectF b, float t, RectF out) {
+            out.set(a.left + (b.left - a.left) * t, a.top + (b.top - a.top) * t,
+                    a.right + (b.right - a.right) * t, a.bottom + (b.bottom - a.bottom) * t);
+        }
+
+        /** r, in content's coordinates, to layer's: by where the layout put content, animations left out. */
+        private static boolean layoutToLayer(View content, View layer, RectF r) {
+            float x = 0f, y = 0f;
+            View w = content;
+            for (int up = 0; w != layer; up++) {
+                android.view.ViewParent par = w.getParent();
+                if (!(par instanceof View) || up > 8) return false;
+                x += w.getLeft() - ((View) par).getScrollX();
+                y += w.getTop() - ((View) par).getScrollY();
+                w = (View) par;
+            }
+            r.offset(x - content.getScrollX(), y - content.getScrollY());
+            return true;
+        }
+
+        /** r, in from's coordinates, to layer's: as both are on screen this frame (animations included). */
+        private boolean mapToLayer(View from, View layer, RectF r) {
+            m.reset();
+            from.transformMatrixToGlobal(m);
+            m2.reset();
+            layer.transformMatrixToGlobal(m2);
+            if (!m2.invert(m2)) return false;
+            m.postConcat(m2);
+            r.offset(-from.getScrollX(), -from.getScrollY());
+            m.mapRect(r);
+            return !r.isEmpty();
+        }
+
+        /**
+         * icon = the plate the panel comes out of and goes back into, in layer's coordinates,
+         * wherever HyperOS has it this frame (it scales the home screen back a little while a
+         * folder is open). 1 = of the folder icon the launcher named when the folder opened,
+         * 2 = of the copy of it that the folder layer shows while a folder opens and closes,
+         * 0 = neither is there.
+         */
+        private int iconPlate(android.view.ViewGroup layer, View content, float dp) {
+            View from = opened != null ? opened.get() : null;
+            if (from != null && from.isAttachedToWindow() && from.getWidth() > 0 && plateOf(from, layer, dp)) return 1;
+            for (int i = 0; i < layer.getChildCount(); i++) {
+                View ch = layer.getChildAt(i);
+                if (ch == content || ch.getVisibility() != View.VISIBLE || ch.getWidth() <= 0) continue;
+                if (plateOf(ch, layer, dp)) return 2;
+            }
+            return 0;
+        }
+
+        private boolean plateOf(View folderIcon, View layer, float dp) {
+            View img = iconImage(folderIcon);
+            if (img == null || img.getWidth() <= 0 || !img.isAttachedToWindow()) return false;
+            pictureRect(img);
+            icon.set(iconRect);
+            if (!mapToLayer(img, layer, icon)) return false;
+            // Something else entirely (a full-screen picture, a dot): not a folder's plate.
+            return icon.width() >= 24 * dp && icon.height() >= 24 * dp
+                    && icon.width() <= layer.getWidth() * 0.8f && icon.height() <= layer.getHeight() * 0.8f;
+        }
+
+        /**
+         * Diagnostics, once: what the copy of the folder's icon is made of while it flies (its
+         * previews with their scale and place), for tying the panel to them one day.
+         */
+        private void describeCopy(android.view.ViewGroup layer, View content, float dp) {
+            try {
+                StringBuilder b = new StringBuilder();
+                for (int i = 0; i < layer.getChildCount(); i++) {
+                    View ch = layer.getChildAt(i);
+                    if (ch == content || ch.getVisibility() != View.VISIBLE || ch.getWidth() <= 0 || iconImage(ch) == null) continue;
+                    View img = iconImage(ch);
+                    b.append(ch.getClass().getSimpleName()).append(" s").append(Math.round(ch.getScaleX() * 100))
+                            .append(" a").append(Math.round(ch.getAlpha() * 100)).append(", plate ")
+                            .append(img.getClass().getSimpleName()).append(" a").append(Math.round(img.getAlpha() * 100))
+                            .append(" s").append(Math.round(img.getScaleX() * 100)).append("; ");
+                    describeLeaves(ch, 0, b, dp, new int[1]);
+                    break;
+                }
+                Report.put("home.folder_copy", b.length() > 0 ? b.toString() : "none");
+            } catch (Throwable t) {
+                Report.error("folder copy", t);
+            }
+        }
+
+        private static void describeLeaves(View v, int depth, StringBuilder b, float dp, int[] said) {
+            if (depth > 7 || said[0] >= 4 || b.length() > 360) return;
+            if (v instanceof android.view.ViewGroup) {
+                android.view.ViewGroup g = (android.view.ViewGroup) v;
+                if (g.getScaleX() != 1f || g.getTranslationX() != 0f || g.getTranslationY() != 0f) {
+                    b.append(g.getClass().getSimpleName()).append(" s").append(Math.round(g.getScaleX() * 100)).append(" t")
+                            .append(Math.round(g.getTranslationX() / dp)).append(',').append(Math.round(g.getTranslationY() / dp)).append("; ");
+                }
+                for (int i = 0; i < g.getChildCount(); i++) describeLeaves(g.getChildAt(i), depth + 1, b, dp, said);
+            } else if (v.getClass().getName().contains("Preview")) {
+                said[0]++;
+                b.append(v.getClass().getSimpleName()).append(' ').append(Math.round(v.getWidth() / dp)).append("dp s")
+                        .append(Math.round(v.getScaleX() * 100)).append(" t").append(Math.round(v.getTranslationX() / dp)).append(',')
+                        .append(Math.round(v.getTranslationY() / dp)).append(" a").append(Math.round(v.getAlpha() * 100))
+                        .append(v.getVisibility() == View.VISIBLE ? "" : " hidden").append("; ");
+            }
+        }
 
         /**
          * box = the shape around host's icons. pictures: measure the icon pictures only (dock);
@@ -779,19 +1191,13 @@ final class Highlight {
                 if (ch.getVisibility() != View.VISIBLE || ch.getWidth() <= 0) continue;
                 float l = ox + ch.getLeft(), t = oy + ch.getTop();
                 if (isIcon(ch)) {
+                    // Where the layout has it, not where its own animation does: a pressed or
+                    // dragged icon must not make the shape twitch. For an opened folder this
+                    // is also the shape it will have once open: while a folder opens, its real
+                    // icons are already there, see-through, with copies of them flying in (a
+                    // folder's panel flies on a spring of its own, see the panel section).
                     float il = l, it = t, ir = l + ch.getWidth(), ib = t + ch.getHeight();
-                    if (!pictures) {
-                        // An opened folder's icons fly and fade while it opens and closes: take
-                        // each icon where its animation has it this frame, not where it will
-                        // land, so the panel moves and fades with them. (The dock keeps layout
-                        // positions on purpose: a pressed icon must not make the bar twitch.)
-                        float sw = ch.getWidth() * ch.getScaleX(), sh = ch.getHeight() * ch.getScaleY();
-                        il = ox + ch.getX() + (ch.getWidth() - sw) / 2f;
-                        it = oy + ch.getY() + (ch.getHeight() - sh) / 2f;
-                        ir = il + sw;
-                        ib = it + sh;
-                        panelAlpha = Math.max(panelAlpha, ch.getAlpha());
-                    }
+                    if (!pictures) panelAlpha = Math.max(panelAlpha, ch.getAlpha());
                     if (pictures) {
                         // The picture itself where the icon says where it is; else the square at
                         // the top of the icon's view (the label, if any, is below it).
@@ -886,6 +1292,8 @@ final class Highlight {
             try {
                 float dp = v.getResources().getDisplayMetrics().density;
                 float radius = shape(v, dp);
+                // (Without glass nothing else redraws a folder's panel while it flies.)
+                if (kind == PANEL && panelFlying) v.postInvalidateOnAnimation();
                 if (box.width() < 24 * dp || box.height() < 24 * dp) return;   // skip tiny bits
                 float k = strength(kind);
                 int tier = Conf.tier;
@@ -924,14 +1332,7 @@ final class Highlight {
             if (kind == DOCK && v instanceof android.view.ViewGroup && wrapIcons((android.view.ViewGroup) v, dp, true)) {
                 return Math.min(box.height() * 0.42f, 34f * dp);
             }
-            if (kind == PANEL) {
-                // No icons found (yet): nothing to wrap, so no panel.
-                if (!(v instanceof android.view.ViewGroup) || !wrapIcons((android.view.ViewGroup) v, dp, false)) {
-                    box.setEmpty();
-                    return 0f;
-                }
-                return Math.min(Math.min(box.width(), box.height()) * 0.2f, 36f * dp);
-            }
+            if (kind == PANEL) return panelShape(v, dp);     // (no icons found: an empty box, no panel)
             if (kind == LOCK) {
                 // The button's view is much bigger than its icon: a circle around the middle,
                 // the size of iOS's lock screen buttons.

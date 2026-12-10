@@ -17,7 +17,7 @@ glass can be drawn, and only there: see [Which ROMs it runs on](#which-roms-it-r
 | Power menu | Liquid glass slider tracks that fade in and out with the menu |
 | Notification shade | Glass "clear all" button |
 | Not in iOS | Optional switches that hide the recents clear button, the expand arrows on notifications and the carrier name in the shade |
-| Launcher | Glass folder icons and opened-folder panel, floating glass dock, glass "clear all" button in recents |
+| Launcher | Glass folder icons, an opened folder's panel that grows out of the folder's icon and goes back into it, floating glass dock, glass "clear all" button in recents |
 | Launcher motion | Faster / bouncier app open and close (retunes HyperOS's own springs) |
 
 ### Quality tiers

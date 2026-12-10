@@ -1730,7 +1730,7 @@ public final class SettingsActivity extends Activity {
         }
         if (home && !homeNo) {
             found(b, "Folder icons", st.getString("home.home.folder", null), "hooked");
-            found(b, "Opened folder's panel", st.getString("home.home.folder_panel", null), "panel on", "watching");
+            found(b, "Opened folder's panel", st.getString("home.home.folder_panel", null), "panel in", "panel on", "watching");
             found(b, "Dock", st.getString("home.home.dock_class", null), "hooked");
             found(b, "Recents clear button", st.getString("home.home.recents", null), "watching");
             found(b, "App open and close motion", st.getString("home.home.motion", null), "hooked");

@@ -102,12 +102,12 @@ final class HomeHook {
      * An opened folder, like iOS: a glass panel wrapped around its icons. HyperOS 3 draws no
      * panel of its own there.
      *
-     * The panel is drawn inside FolderView (the view that holds the title and the icon grid;
-     * the layer is FolderCling > FitSystemWindowView > FolderView, from this ROM's own folder
-     * tree in Diagnostics). Drawn there, it inherits whatever animation HyperOS runs on the
-     * layer when a folder opens and closes, so it fades and scales with the icons instead of
-     * popping in - the first try drew on the whole layer and did exactly that. Its shape wraps
-     * the icon views (Highlight.PANEL), so it grows with the folder's contents.
+     * The panel is drawn in the folder layer itself (FolderCling), behind everything in it, and
+     * shaped around the icons inside FolderView (the layer is FolderCling > FitSystemWindowView
+     * > FolderView, from this ROM's own folder tree in Diagnostics). The layer also holds the
+     * copy of the folder's icon whose little previews fly out and back when a folder opens and
+     * closes: the panel grows out of that icon and goes back into it, under the flying icons
+     * (Highlight's panel section has the whole story).
      */
     private static void launcher(ClassLoader cl, String apk) {
         StringBuilder how = new StringBuilder();
@@ -132,9 +132,7 @@ final class HomeHook {
                 int hooked = X.hookAllUp(cling, closer, new X.Hook() {
                     @Override
                     public void before(X.Call c) {
-                        if (!(c.self instanceof View)) return;
-                        View fv = byClassName((View) c.self, "FolderView", 0);
-                        if (fv != null) Highlight.panelClosing(fv);
+                        if (c.self instanceof View) Highlight.panelClosing((View) c.self);
                     }
                 });
                 if (hooked > 0) {
@@ -158,36 +156,41 @@ final class HomeHook {
         X.Hook closing = new X.Hook() {
             @Override
             public void before(X.Call c) {
-                View fv = panelView();
-                if (fv != null) Highlight.panelClosing(fv);
+                View layer = panelLayer();
+                if (layer != null) Highlight.panelClosing(layer);
             }
         };
         int hooked = hookNamed(launcher, "closeFolder", closing, new Class<?>[][]{{boolean.class}, {},
                 {boolean.class, boolean.class}, {boolean.class, boolean.class, boolean.class, boolean.class}});
         Report.put("home.folder_close", hooked > 0 ? "Launcher.closeFolder x" + hooked : "closeFolder not found");
 
-        // And the opening, so the panel's bloom starts with the icons' flight, not after it
-        // (started at the grid's first draw, it arrived ~300 ms behind them).
+        folderIconClass = X.cls("com.miui.home.folder.FolderIcon", cl) != null
+                ? X.cls("com.miui.home.folder.FolderIcon", cl) : X.cls("com.miui.home.launcher.FolderIcon", cl);
+        // And the opening, so the panel leaves the folder's icon with the icons' flight, not
+        // after it (started at the grid's first draw, it arrived ~300 ms behind them).
         X.Hook opening = new X.Hook() {
             @Override
             public void before(X.Call c) {
-                View fv = panelView();
-                if (fv != null) Highlight.panelOpening(fv);
+                View layer = panelLayer();
+                if (layer == null) return;
+                // (openFolder names the folder's icon among its arguments on this launcher.)
+                View icon = null;
+                for (Object a : c.args) if (icon == null && folderIconClass != null && folderIconClass.isInstance(a)) icon = (View) a;
+                Highlight.panelOpening(layer, icon);
             }
         };
         // The earliest signal of all: the tap on a folder icon reaches Launcher.onClick(View)
         // before any opening code runs. (Launcher.openFolder, HyperCeiler's hook, isn't on this
         // launcher version: DexKit found no such method on the class.)
         StringBuilder ways = new StringBuilder();
-        final Class<?> folderIcon = X.cls("com.miui.home.folder.FolderIcon", cl) != null
-                ? X.cls("com.miui.home.folder.FolderIcon", cl) : X.cls("com.miui.home.launcher.FolderIcon", cl);
+        final Class<?> folderIcon = folderIconClass;
         Method onClick = X.method(launcher, "onClick", View.class);
         if (folderIcon != null && onClick != null && X.hook(onClick, new X.Hook() {
             @Override
             public void before(X.Call c) {
                 if (c.args.length == 1 && folderIcon.isInstance(c.args[0])) {
-                    View fv = panelView();
-                    if (fv != null) Highlight.panelOpening(fv);
+                    View layer = panelLayer();
+                    if (layer != null) Highlight.panelOpening(layer, (View) c.args[0]);
                 }
             }
         })) ways.append("onClick ");
@@ -202,18 +205,32 @@ final class HomeHook {
         Report.put("home.folder_open", ways.length() > 0 ? ways.toString().trim() : "no way in found");
     }
 
+    private static Class<?> folderIconClass;
     private static boolean treeReported;
     private static boolean panelReported;
     /** The folder layer last seen (set when it is built): the close hook reads it. */
     private static java.lang.ref.WeakReference<View> lastCling;
 
-    /** root = the layer an opened folder is shown in: put the panel on its FolderView. */
+    /** root = the layer an opened folder is shown in: the panel is drawn there, around FolderView's icons. */
     private static void folderLayer(final View root) {
         lastCling = new java.lang.ref.WeakReference<>(root);
         panelRef = null;
         root.post(() -> attachPanel(root));         // (it catches whatever it throws)
         // This listener hears every layout pass of the launcher's window, for as long as the
         // launcher lives: all it may cost is the few field reads at the top of attachPanel.
+        // And before each of its frames: the panel is drawn in the layer, which isn't redrawn
+        // when the folder inside it changes (Highlight.panelWatch looks, and says what it costs).
+        root.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override
+            public boolean onPreDraw() {
+                try {
+                    Highlight.panelWatch(root);
+                } catch (Throwable t) {
+                    Report.error("folder watch", t);
+                }
+                return true;
+            }
+        });
         root.getViewTreeObserver().addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
             @Override
             public void onGlobalLayout() {
@@ -235,7 +252,7 @@ final class HomeHook {
         });
     }
 
-    /** The FolderView that has the panel, while it is still part of its layer. */
+    /** The FolderView the panel is shaped around, while it is still part of its layer. */
     private static java.lang.ref.WeakReference<View> panelRef;
 
     private static void attachPanel(View root) {
@@ -243,25 +260,22 @@ final class HomeHook {
             View had = panelRef != null ? panelRef.get() : null;
             if (had != null && had.isAttachedToWindow() && had.getRootView() == root.getRootView()) return;
             View fv = byClassName(root, "FolderView", 0);
-            if (fv == null) return;
+            if (fv == null || fv == root) return;
             panelRef = new java.lang.ref.WeakReference<>(fv);
-            if (Highlight.tracked(fv)) return;
-            Highlight.attach(fv, Highlight.PANEL);
+            Highlight.attachPanel(root, fv);
             if (!panelReported) {
                 panelReported = true;
-                Report.put("home.folder_panel", "panel on " + fv.getClass().getName());
+                Report.put("home.folder_panel", "panel in " + root.getClass().getName() + ", around the icons of " + fv.getClass().getName());
             }
         } catch (Throwable t) {
             Report.error("folder panel", t);
         }
     }
 
-    /** The FolderView of the folder layer last seen, or null. */
-    private static View panelView() {
-        View had = panelRef != null ? panelRef.get() : null;
-        if (had != null && had.isAttachedToWindow()) return had;
+    /** The folder layer last seen (the view the panel is drawn in), or null. */
+    private static View panelLayer() {
         View root = lastCling != null ? lastCling.get() : null;
-        return root != null ? byClassName(root, "FolderView", 0) : null;
+        return root != null && root.isAttachedToWindow() ? root : null;
     }
 
     /** Hook every given overload of name on c (or a superclass); exact lookups, no method listing. */
