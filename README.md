@@ -74,7 +74,7 @@ app also notices an update installed any other way and says which ones still nee
 - The glass picture is taken at a fraction of the screen size and blurred on the GPU; it never
   goes through the CPU. An open panel that isn't moving isn't redrawn.
 - Live glass notices when nothing moves behind the panel: it then stops blurring and redrawing,
-  and takes a picture every 200 ms instead of as fast as it can, until something moves again.
+  and only looks a few times a second instead of as fast as it can, until something moves again.
 - The gyro runs only while glass is on screen.
 - Diagnostics are sent in one batch a second from a background thread, and only what changed.
 - Hooks use LSPosed's modern API; small HyperOS helpers that ART inlines are deoptimized

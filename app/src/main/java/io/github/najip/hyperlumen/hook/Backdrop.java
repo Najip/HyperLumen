@@ -201,6 +201,13 @@ final class Backdrop {
         // Without leaving ourselves out we'd capture the glass itself - unless we aren't there yet.
         if (own == null && early == null) return;
         inFlight = true;
+        if (!live) {
+            // A picture for a window that had none (it has just opened, or come back): whatever
+            // was learnt about the last scene - "nothing moves" - is not about this one. Live
+            // glass starts at full rate, and gets its few seconds to find the glass showing.
+            stillRun = 0;
+            liveWaits = 0;
+        }
         final WeakReference<View> rootRef = new WeakReference<>(root);
         flightRoot = rootRef;
         String[] skip = skipNames(root);
@@ -307,16 +314,21 @@ final class Backdrop {
     // Most of the time nothing moves behind an open panel: a home screen, a page being read.
     // Live glass then took the very same picture again and again, as fast as it could, blurred
     // each one twice and had the whole panel redrawn for it. So live pictures are compared with
-    // the one before. While they come out the same, the new one is thrown away (no blur, no
-    // redraw: the panel is at rest) and the next is taken after 200 ms instead of at once. The
-    // first picture that differs is used right away and the full rate is back, so a video that
-    // starts playing is in the glass a fifth of a second later at most.
+    // the one the glass is showing. While they come out the same, the new one is thrown away (no
+    // blur, no redraw: the panel is at rest) and the next is taken after a pause instead of at
+    // once: 100 ms at first, so a video's quiet moment costs next to nothing when it moves
+    // again, growing to 250 ms while the screen really stays as it is. The first picture that
+    // differs is used right away and the full rate is back.
+    //
+    // (Compared with what the glass shows, not with the picture before: something changing
+    // slowly - a fade, a slow pan - is the same as a moment ago every time, and would never be
+    // let through while it drifted further and further from what the glass still showed.)
     //
     // Comparing means reading the small picture back from the GPU, a few milliseconds. While
     // things move, only every fourth picture pays that; if this phone turns out to be slow at
     // it, or can't do it, comparing switches itself off and live glass works as it always did.
     private static final int STILL_AFTER = 2;
-    private static final long STILL_MS = 200;
+    private static final long STILL_MS = 100, STILL_MAX_MS = 250;
     /** Main thread: comparisons in a row that came out the same; STILL_AFTER of them = at rest. */
     private static int stillRun;
     private static int liveSeq, stillSkipped;
@@ -334,10 +346,11 @@ final class Backdrop {
         /** Comparing is for small pictures (the default size on a 1220x2712 screen is 300,000 pixels). */
         private static final int MAX_PIXELS = 600_000;
 
+        /** prev = the last compared picture that went to the glass; cur = the one being looked at. */
         private static int[] prev, cur;
         private static WeakReference<View> window;
         private static int seenEpoch = -1;
-        /** The picture prev was read from is the one the glass shows now (or equal to it). */
+        /** The picture prev was read from is the one the glass shows now (none was shown after it uncompared). */
         private static boolean current;
         private static long costMs;
         private static int costN;
@@ -374,9 +387,13 @@ final class Backdrop {
                         && prev != null && prev.length == n;
                 boolean same = known && alike(prev, cur);
                 int result = !same ? DIFFERENT : current ? SAME : SAME_USED;
-                int[] old = prev;
-                prev = cur;
-                cur = old;              // the next one is read into the older buffer
+                if (result != SAME) {
+                    // This picture goes to the glass: it is what the next ones are held against.
+                    // (A picture that is thrown away leaves that as it is.)
+                    int[] old = prev;
+                    prev = cur;
+                    cur = old;          // the next one is read into the older buffer
+                }
                 if (window == null || window.get() != root) window = new WeakReference<>(root);
                 seenEpoch = epoch;
                 current = true;
@@ -427,11 +444,54 @@ final class Backdrop {
     private static int liveCount;
     private static long liveSince;
 
+    /** How often in a row the loop found a popup's glass not showing (yet), and whether it runs. */
+    private static int liveWaits;
+    private static boolean liveRunning;
+
+    /**
+     * Decides what live glass does next for root's window: take the next picture after the
+     * right pause, look again shortly, or stop. Called when a picture has arrived, when HyperOS
+     * says a panel is open, and when a finger lands on a glass window.
+     */
     private static void scheduleLive(final View root) {
         // (Not with Android 13's way of taking pictures: the panel itself would be in each one.)
-        if (legacy || !Conf.glassLive || !Conf.glassOn() || small(root) || !liveOpen(root)) {
-            liveSince = 0;
+        if (legacy || !Conf.glassLive || !Conf.glassOn() || small(root)) {
+            liveStopped();
             return;
+        }
+        if (LIVE_NEXT.containsKey(root)) return;        // this window's next step is already on its way
+        if (!liveOpen(root)) {
+            // The shade and control center are announced by HyperOS (liveKick). A popup like the
+            // volume panel is not: this is asked the moment its first picture arrives, which is
+            // before its glass has been drawn with it, and again whenever the popup is fading
+            // out - and may come straight back with another press of the key. Stopping here
+            // left the popup's glass frozen on one picture for as long as it stayed on screen.
+            // So while its window is showing, look again shortly; for three seconds at most.
+            if (isShade(root) || !showing(root) || !screenOn(root)) {
+                liveStopped();
+                return;
+            }
+            if (liveWaits >= 40) {
+                // Worth a line whatever the settings: its glass stays on one picture from here.
+                if (liveWaits++ == 40) Report.event("live glass: gave up waiting for the glass to show in " + title(root));
+                liveStopped();
+                return;
+            }
+            if (liveWaits++ == 0 && Conf.debug) Report.event("live glass: waiting for the glass to show in " + title(root));
+            LIVE_NEXT.put(root, Boolean.TRUE);
+            final WeakReference<View> waiting = new WeakReference<>(root);
+            MAIN.postDelayed(X.guard("glass live wait", () -> {
+                View r = waiting.get();
+                if (r == null) return;
+                LIVE_NEXT.remove(r);
+                scheduleLive(r);
+            }), 75);
+            return;
+        }
+        liveWaits = 0;
+        if (!liveRunning) {
+            liveRunning = true;
+            if (Conf.debug) Report.event("live glass: running in " + title(root));
         }
         // Rate from the setting; 60 = "as fast as possible": the next picture right after this one.
         // The display's current refresh rate: HyperOS changes it (LTPO: 1-144 Hz) and the
@@ -444,7 +504,8 @@ final class Backdrop {
         int fps = Conf.liveMatch ? Math.max(1, Math.round(hz)) : Math.min(Conf.liveFps, Math.max(1, Math.round(maxHz(root))));
         long interval = 1000L / Math.max(1, fps);
         boolean still = atRest();
-        if (still) interval = Math.max(interval, STILL_MS);     // nothing moves behind: no hurry
+        // Nothing moves behind: no hurry, and less of one the longer it stays that way.
+        if (still) interval = Math.max(interval, Math.min(STILL_MAX_MS, STILL_MS + (stillRun - STILL_AFTER) * 10L));
         long now = SystemClock.uptimeMillis();
         if (liveSince == 0) {
             liveSince = now;
@@ -459,26 +520,48 @@ final class Backdrop {
         if (still && now - stillSaidAt > 10_000 && Report.on()) {
             stillSaidAt = now;
             Report.put("glass.live_still", "works: with nothing moving behind the panel, a picture every " + STILL_MS
-                    + " ms until something does (" + stillSkipped + " identical pictures skipped so far)");
+                    + " to " + STILL_MAX_MS + " ms until something does (" + stillSkipped + " identical pictures skipped so far)");
         }
-        livePending = true;
+        LIVE_NEXT.put(root, Boolean.TRUE);
         final WeakReference<View> ref = new WeakReference<>(root);
         MAIN.postDelayed(X.guard("glass live", () -> {
-            livePending = false;
             View r = ref.get();
-            if (r == null || !Conf.glassLive || !liveOpen(r) || !screenOn(r)) return;
-            if (onKeyguard(r)) return;               // lock screen uses the wallpaper
+            if (r != null) LIVE_NEXT.remove(r);
+            if (r == null || !Conf.glassLive || !screenOn(r) || onKeyguard(r)) {    // (the lock screen uses the wallpaper)
+                liveStopped();
+                return;
+            }
+            if (!liveOpen(r)) {
+                scheduleLive(r);        // looks again shortly, or stops
+                return;
+            }
             request(r, false, null, true);
         }), interval);
     }
 
+    private static void liveStopped() {
+        liveSince = 0;
+        if (!liveRunning) return;
+        liveRunning = false;
+        if (Conf.debug) Report.event("live glass: stopped");
+    }
+
+    /** root's window is on screen, whatever its glass is doing. */
+    private static boolean showing(View root) {
+        return root.isAttachedToWindow() && root.getWindowVisibility() == View.VISIBLE && root.isShown();
+    }
+
     private static volatile long touchUntil;
-    private static boolean livePending;
+    /** Windows whose next live step (a picture, or another look) is already posted. Main thread. */
+    private static final Map<View, Boolean> LIVE_NEXT = new WeakHashMap<>();
 
     /** A finger on a glass window: keep live going until a moment after it lifts. Main thread. */
     static void touched(View root) {
         touchUntil = SystemClock.uptimeMillis() + 900;
-        if (Conf.glassLive && !inFlight && !livePending && TEX.containsKey(root)) scheduleLive(root);
+        if (Conf.glassLive && !inFlight && !LIVE_NEXT.containsKey(root) && TEX.containsKey(root)) {
+            liveWaits = 0;          // a finger: worth looking for its glass afresh
+            scheduleLive(root);
+        }
     }
 
     /** A panel became open: if live, start the refresh loop (it then keeps itself going). */
@@ -608,8 +691,7 @@ final class Backdrop {
     private static boolean liveOpen(View root) {
         // Or a finger is on it: dragging brightness fades the panel out except the slider.
         if (isShade(root)) return ccRatio > 0.98f || shadeOpen || SystemClock.uptimeMillis() < touchUntil;
-        return root.isAttachedToWindow() && root.getWindowVisibility() == View.VISIBLE && root.isShown()
-                && GlassLayer.anyVisibleIn(root);
+        return showing(root) && GlassLayer.anyVisibleIn(root);
     }
 
     // ------------------------------------------------------------------ launcher: wallpaper

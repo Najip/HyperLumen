@@ -63,8 +63,12 @@ final class Highlight {
         s.apply();
     }
 
+    /** This launcher tells us when a folder opens (panelOpening has been called at least once). */
+    private static boolean openSignals;
+
     /** The folder this panel sits in started opening: the bloom runs from this very moment. */
     static void panelOpening(View v) {
+        openSignals = true;
         Spec s = TRACKED.get(v);
         RimDrawable o = s != null ? s.overlay : null;
         if (o != null) {
@@ -566,11 +570,19 @@ final class Highlight {
                 // Usually panelOpening was already told the exact start (Launcher.openFolder,
                 // a moment before the first draw): keep that earlier start, so the bloom runs
                 // while the icons fly in instead of starting late and dragging behind them.
-                if (now - panelLastDraw > 300 && now - panelOpenAt > 500) {
+                //
+                // Only where nobody tells us, though. On a launcher that does, a pause means
+                // nothing: an open folder is simply still until something in it moves, and
+                // taking that next draw for a new opening made the panel vanish and bloom
+                // again in the middle of an open folder. There, the one case left is a panel
+                // that was closed (it has faded out) and draws again a good while later.
+                boolean paused = now - panelLastDraw > 300;
+                if (paused && now - panelOpenAt > 500
+                        && (!openSignals || (panelCloseAt > 0 && now - panelCloseAt > 1000))) {
                     panelOpenAt = now;
                     panelCloseAt = 0;
                     Report.event("folder: panel drawn without an open signal");
-                } else if (now - panelLastDraw > 300) {
+                } else if (paused && now - panelOpenAt <= 500) {
                     Report.event("folder: panel's first draw, " + (now - panelOpenAt) + " ms after the open signal");
                 }
                 panelLastDraw = now;
