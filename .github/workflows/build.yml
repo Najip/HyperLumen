@@ -376,8 +376,9 @@ jobs:
           fi
           if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/third-party" >/dev/null 2>&1; then
             # (A pre-release whose tag is not a version: the updater and the version scripts pass it by.
-            # Its tag sits on a commit that changed no workflow file; GitHub refuses the others.)
-            gh release create third-party --prerelease --latest=false --target "$(bash .github/scripts/safe_target.sh)" \
+            # No --target: the tag goes on the newest commit of the default branch. GitHub answered 403
+            # to a workflow's token asking for a tag on an older commit.)
+            gh release create third-party --prerelease --latest=false \
               --title "Third-party sources that built" \
               --notes "Not a build of HyperLumen. Each archive is a version of third-party source that a build worked with (libxposed-service-<date>-<commit>.tar.gz). The newest is what a build falls back to when a newer upstream version doesn't build. See third_party/libxposed-service/README.md."
           fi
@@ -432,11 +433,11 @@ jobs:
             rel="${HL_TAG}-b${GITHUB_RUN_NUMBER}"
             if ! gh release create "$rel" "$APK_PATH" --prerelease --latest=false --target "$GITHUB_SHA" \
               --title "HyperLumen canary $HL_TAG (build $GITHUB_RUN_NUMBER)" --notes-file "$notes"; then
-              # GitHub refuses a workflow's token a tag on a commit that changes a workflow file. The
-              # build is of that commit all the same (its notes say so): the tag goes on the newest
-              # commit before it that changed none.
-              echo "::warning::could not tag $GITHUB_SHA; tagging the newest commit that changed no workflow file instead"
-              gh release create "$rel" "$APK_PATH" --prerelease --latest=false --target "$(bash .github/scripts/safe_target.sh)" \
+              # GitHub sometimes answers 403 to a workflow's token asking for a tag on a given commit
+              # (seen once, on a commit that added a workflow file). The build is of that commit all the
+              # same (its notes say so): let GitHub put the tag on the newest commit of the default branch.
+              echo "::warning::could not tag $GITHUB_SHA; tagging the default branch's newest commit instead"
+              gh release create "$rel" "$APK_PATH" --prerelease --latest=false \
                 --title "HyperLumen canary $HL_TAG (build $GITHUB_RUN_NUMBER)" --notes-file "$notes"
             fi
             # Only after the new one exists: delete the older canary releases and their tags.
