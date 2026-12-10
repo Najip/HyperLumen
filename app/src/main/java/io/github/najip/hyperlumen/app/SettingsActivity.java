@@ -84,7 +84,7 @@ public final class SettingsActivity extends Activity {
     private LinearLayout page;                       // the page rows are being added to
     private LumenPreview preview;
     private SeekBar angleBar;
-    private TextView diag, diagSummary, diagToggle;
+    private TextView diag, diagSummary, diagToggle, foundView;
     private TextView staleNote, lastNoticeBody;
     private ScrollView diagScroll;
     private boolean diagOpen;
@@ -253,6 +253,12 @@ public final class SettingsActivity extends Activity {
 
     private boolean liveOn() {
         return glassOn() && b(Prefs.GLASS_LIVE, false);
+    }
+
+    /** System UI or the launcher reports that this HyperOS draws glass of its own (HyperOS 4 and later). */
+    private boolean systemGlass() {
+        SharedPreferences st = getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE);
+        return st.getString("systemui.native.glass", "").startsWith("yes") || st.getString("home.native.glass", "").startsWith("yes");
     }
 
     private void putBool(String key, boolean v) {
@@ -518,6 +524,9 @@ public final class SettingsActivity extends Activity {
         LinearLayout c = card(null);
         c.addView(when(toggle("Liquid glass", "See-through glass with lens edges. One small picture of what's behind is taken as a panel opens; nothing runs while it's closed.",
                 Prefs.GLASS_ON, true), () -> on() && i(Prefs.TIER, Prefs.TIER_DEF) >= 1));
+        // Only on a HyperOS that draws glass itself (4 and later): the hooks say when it does.
+        c.addView(shownWhen(when(toggle("Keep HyperOS's own glass", "This HyperOS draws some pieces as glass itself. They keep its glass, and HyperLumen adds its own only where HyperOS has none. Off: HyperLumen's glass on everything.",
+                Prefs.NATIVE_GLASS, true), this::glassOn), this::systemGlass));
 
         c = card("Material");
         c.addView(when(slider("Clarity", "For buttons, the dock and folders. 0 is frosted like HyperOS, 100 is almost clear. Also fades HyperOS's own tile backgrounds so the glass shows through.",
@@ -653,6 +662,15 @@ public final class SettingsActivity extends Activity {
         c.addView(row);
 
         updatesCard();
+
+        // HyperLumen looks everything up on the ROM it finds itself on. What it found, feature
+        // by feature, in words: on a phone or HyperOS version it wasn't made on, this is the
+        // first thing to look at.
+        c = card("On this phone");
+        foundView = text("", 14, false);
+        foundView.setLineSpacing(px(5), 1f);
+        foundView.setPadding(0, px(8), 0, px(6));
+        c.addView(foundView);
 
         c = card("Diagnostics");
         c.addView(note("What System UI and the launcher found on this ROM. If a feature does nothing, save this and send it along."));
@@ -1592,6 +1610,10 @@ public final class SettingsActivity extends Activity {
     private void showDiagnostics() {
         refresh();              // "restart needed" follows what System UI and the launcher report
         if (diag == null) return;
+        if (foundView != null) {
+            String found = foundHere();
+            if (!found.contentEquals(foundView.getText())) foundView.setText(found);
+        }
         String all = diagnostics();
         String[] lines = all.split("\n");
         int errors = 0;
@@ -1610,6 +1632,75 @@ public final class SettingsActivity extends Activity {
         // Only when it changed: setting the text again would jump a half-read report to its top.
         if (!body.contentEquals(diag.getText())) diag.setText(body);
         diagScroll.setVisibility(body.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    // ------------------------------------------------------------------------------- on this phone
+
+    /** What each part of HyperLumen found on this ROM, a line each, from what the hooks report. */
+    private String foundHere() {
+        SharedPreferences st = getSharedPreferences(StatusReceiver.FILE, MODE_PRIVATE);
+        boolean sys = st.contains("systemui.build"), home = st.contains("home.build");
+        if (!sys && !home) return "Nothing reported yet. Restart System UI and the launcher with the button above.";
+        StringBuilder b = new StringBuilder();
+        String os = st.getString("systemui.os", st.getString("home.os", null));
+        if (os != null) b.append(os).append("\n");
+        if (prefs != null && !b(Prefs.LOG_ON, true)) {
+            return b.append("Diagnostics logging is off: switch it on below to see what was found.").toString();
+        }
+        if (st.getString("systemui.native.glass", "").startsWith("yes")) {
+            b.append("\u2022 This HyperOS draws glass of its own: HyperLumen leaves those pieces to it\n");
+        }
+        if (sys) {
+            found(b, "Notification cards", st.getString("systemui.notif", null), "hooked");
+            String blend = st.getString("systemui.cc.blend_hook", null), tiles = st.getString("systemui.cc.tile_hooks", null);
+            String pieces = st.getString("systemui.cc.views", null);
+            if ("true".equals(blend) || (tiles != null && !tiles.equals("0"))) {
+                b.append("\u2713 Control center").append(pieces != null ? "" : " (open it once: nothing seen in it yet)").append("\n");
+            } else {
+                found(b, "Control center", blend == null && tiles == null ? null : "no way in found on this ROM", "-");
+            }
+            String shot = st.getString("systemui.glass.capture", null);
+            if (shot == null) b.append("\u2026 Picture behind the glass: not taken yet (open a panel once)\n");
+            else found(b, "Picture behind the glass", shot, "ok");
+            found(b, "Frosted background behind panels", st.getString("systemui.panel.frost", null), "hooked");
+            String layout = st.getString("systemui.lock.layout", null), state = st.getString("systemui.lock.state", "");
+            found(b, "Lock screen layout", layout != null && state.startsWith("can't") ? state : layout, "watching");
+            String buttons = st.getString("systemui.lock.buttons", null);
+            if (buttons != null && !buttons.startsWith("glass on")) b.append("\u2026 Lock screen buttons: ").append(buttons).append("\n");
+            else found(b, "Lock screen buttons", buttons, "glass on");
+            found(b, "Power menu", st.getString("systemui.power.watch", null), "ok");
+            String island = st.getString("systemui.island.window", null);
+            b.append(island != null ? "\u2713 Island\n" : "\u2026 Island: no island window seen on this ROM yet\n");
+        } else {
+            b.append("\u2026 System UI hasn't reported: restart it with the button above\n");
+        }
+        if (home) {
+            found(b, "Folder icons", st.getString("home.home.folder", null), "hooked");
+            found(b, "Opened folder's panel", st.getString("home.home.folder_panel", null), "panel on", "watching");
+            found(b, "Dock", st.getString("home.home.dock_class", null), "hooked");
+            found(b, "Recents clear button", st.getString("home.home.recents", null), "watching");
+            found(b, "App open and close motion", st.getString("home.home.motion", null), "hooked");
+            String wall = st.getString("home.glass.wallpaper", null);
+            if (wall != null) found(b, "Wallpaper for the launcher's glass", wall, "ok");
+        } else {
+            b.append("\u2026 The launcher hasn't reported: restart it with the button above\n");
+        }
+        return b.toString().trim();
+    }
+
+    /** One line: a tick when value starts with one of ok, else a cross and what the hook said instead. */
+    private static void found(StringBuilder b, String what, String value, String... ok) {
+        if (value == null) {
+            b.append("\u2026 ").append(what).append(": nothing reported\n");
+            return;
+        }
+        for (String o : ok) {
+            if (value.startsWith(o)) {
+                b.append("\u2713 ").append(what).append("\n");
+                return;
+            }
+        }
+        b.append("\u2717 ").append(what).append(": ").append(value).append("\n");
     }
 
     /** A scroll box as tall as its content up to a limit; beyond that it scrolls inside the page. */

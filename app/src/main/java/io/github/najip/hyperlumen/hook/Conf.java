@@ -38,6 +38,8 @@ final class Conf {
     static volatile float lockBottom = Prefs.LOCK_BOTTOM_DEF / 100f;
     static volatile boolean lockButtons = true, power = true, recents = true;
     static volatile boolean notifClear = true, hideRecentsClear = false, hideExpand = false, hideCarrier = false;
+    /** HyperOS 4: leave the pieces HyperOS draws as glass to HyperOS (see NativeGlass). */
+    static volatile boolean nativeGlass = true;
     /** Diagnostics logging (see Report): off = the hooks report errors and their build only. */
     static volatile boolean log = true;
     /**
@@ -123,6 +125,7 @@ final class Conf {
             hideRecentsClear = bool(p, Prefs.HIDE_RECENTS_CLEAR, false);
             hideExpand = bool(p, Prefs.HIDE_EXPAND, false);
             hideCarrier = bool(p, Prefs.HIDE_CARRIER, false);
+            nativeGlass = bool(p, Prefs.NATIVE_GLASS, true);
             glassTest = bool(p, Prefs.GLASS_TEST, false);
             glassLive = bool(p, Prefs.GLASS_LIVE, false);
             liveFps = clamp(num(p, Prefs.GLASS_LIVE_FPS, Prefs.GLASS_LIVE_FPS_DEF), 1, 240);

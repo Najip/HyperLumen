@@ -92,7 +92,9 @@ public class Entry extends XposedModule {
         Report.put("build", io.github.najip.hyperlumen.BuildConfig.VERSION_NAME);
         Report.put("build_code", String.valueOf(io.github.najip.hyperlumen.BuildConfig.VERSION_CODE));
         Find.init(ai);
+        Report.put("os", Os.describe());
         safe("native", Native::resolve);
+        safe("native glass", NativeGlass::install);
         safe("touch", Highlight::installTouch);
         safe("glass", Highlight::installGlass);
         try {

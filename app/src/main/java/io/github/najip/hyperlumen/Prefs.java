@@ -61,6 +61,11 @@ public final class Prefs {
     public static final String GYRO_GRAVITY = "gyro_gravity";      // light from real "up", no settling
     public static final String GLASS_TILT = "glass_tilt";          // edge light follows the gyro (default off)
 
+    // HyperOS 4 draws glass of its own on some pieces. On (default): those keep HyperOS's glass
+    // and HyperLumen only adds its own where there is none. Off: HyperLumen's glass everywhere.
+    // Without effect on HyperOS 3 and older, which have no glass of their own.
+    public static final String NATIVE_GLASS = "native_glass";
+
     // Notifications (shade, heads-up, lock screen)
     public static final String NOTIF_ON = "notif_on";
     public static final String NOTIF_STRENGTH = "notif_strength";  // 0-100

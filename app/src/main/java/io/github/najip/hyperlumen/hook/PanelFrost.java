@@ -57,6 +57,8 @@ final class PanelFrost {
     /** True = we drew the frosted layer; the scrim's own dim is skipped. */
     private static boolean draw(View v, Canvas c) {
         if (!Conf.panelFrost || !Conf.glassOn()) return false;
+        // HyperOS 4 with its own glass on the panel's pieces: the layer behind them is its design too.
+        if (NativeGlass.active()) return false;
         String name = NAMES.get(v);
         if (name == null) {
             try {

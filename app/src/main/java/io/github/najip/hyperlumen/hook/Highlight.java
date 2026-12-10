@@ -219,6 +219,13 @@ final class Highlight {
                     View v = (View) c.self;
                     Spec s = TRACKED.get(v);
                     if (s == null || s.overlay == null || s.kind == ISLAND || !enabled(s.kind)) return;
+                    if (NativeGlass.covers(v)) {
+                        // HyperOS's own glass arrived after ours was set up: stand down for
+                        // this frame already (apply() takes the overlay away right after).
+                        s.overlay.glassDrawn = false;
+                        s.overlay.delegated = true;
+                        return;
+                    }
                     s.overlay.drawGlass(v, (Canvas) c.args[0]);
                     if (s.overlay.glassDrawn) s.overlay.fadeOwnBackground(v);
                 }
@@ -289,7 +296,8 @@ final class Highlight {
             View v = host.get();
             if (v == null) return;
             try {
-                boolean on = enabled(kind) && strength(kind) > 0f;
+                // Not on a piece HyperOS 4 draws as glass itself: that one is HyperOS's.
+                boolean on = enabled(kind) && strength(kind) > 0f && !NativeGlass.covers(v);
                 float dp = v.getResources().getDisplayMetrics().density;
                 // HyperOS's own edge is a crisp line; liquid glass has its own soft lit rim, so the
                 // native one is only used where there is no glass (glass off, or the island).

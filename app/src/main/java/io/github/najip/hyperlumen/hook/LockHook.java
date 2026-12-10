@@ -196,7 +196,9 @@ final class LockHook {
 
         // The stack's edges are drawn by the notification glass, and it opens by a tap: without
         // either, it would be a pile nobody can look into, so it stays a list.
-        boolean stack = Conf.lockLayout == 2 && n >= 2 && touchOk && Conf.glassOn() && Conf.notif && Conf.notifGroup == 0;
+        // (Nor where HyperOS 4 draws the cards as glass itself: the edges are drawn by ours.)
+        boolean stack = Conf.lockLayout == 2 && n >= 2 && touchOk && Conf.glassOn() && Conf.notif && Conf.notifGroup == 0
+                && !NotifHook.systemGlassCards();
         float p = stack ? progress() : 1f;
         int edges = stack ? Math.min(2, n - 1) : 0;
         float room = edges * EDGE_DP * dp;
@@ -686,6 +688,62 @@ final class LockHook {
     private static long buttonsCheckedAt;
     private static boolean buttonReported;
 
+    // Newer HyperOS (2.0.200 and later, 3) moved the two buttons out of System UI itself, into
+    // the plugin of the always-on display (package com.miui.aod, loaded into System UI): its
+    // ShortcutViewLayoutController holds them as shortcutViewLeft / shortcutViewRight and
+    // refreshes them in updateShortcutView. KeyguardBottomAreaInjector is still there on those
+    // builds, with its button fields empty - which is all the earlier builds of HyperLumen saw.
+    // (Names as the HyperCeiler project uses them for the same buttons.)
+    private static final String SHORTCUTS = "com.miui.keyguard.shortcuts.controller.ShortcutViewLayoutController";
+    private static final java.util.Set<Class<?>> SHORTCUT_CLASSES = new java.util.HashSet<>();
+    private static WeakReference<Object> shortcutsRef;
+    private static Field fShortLeft, fShortRight;
+
+    /** From the class loader watcher: cl is a plugin System UI has just loaded. Any thread. */
+    static synchronized void plugin(ClassLoader cl) {
+        Class<?> k = X.cls(SHORTCUTS, cl);
+        if (k == null || !SHORTCUT_CLASSES.add(k)) return;
+        fShortLeft = X.field(k, "shortcutViewLeft");
+        fShortRight = X.field(k, "shortcutViewRight");
+        X.Hook seen = new X.Hook() {
+            @Override
+            public boolean skip(Object self) {
+                return X.offMain();
+            }
+
+            @Override
+            public void after(X.Call c) {
+                if (c.self == null) return;
+                if (shortcutsRef == null || shortcutsRef.get() != c.self) shortcutsRef = new WeakReference<>(c.self);
+                if (buttonsWanted()) checkButtons();        // (once a second at most, and only while one is missing)
+            }
+        };
+        int refresh = 0, ctors = 0;
+        // Every moment the controller touches its buttons is one to look at them.
+        try {
+            for (Method m : k.getDeclaredMethods()) {
+                String n = m.getName();
+                if (n.indexOf('$') >= 0 || !(n.startsWith("update") || n.startsWith("init") || n.startsWith("on"))) continue;
+                if (refresh < 12 && X.hook(m, seen)) refresh++;
+            }
+        } catch (Throwable t) {
+            Report.error("lock shortcut methods", t);
+        }
+        try {
+            ctors = X.hookCtors(k, new X.Hook() {
+                @Override
+                public void after(X.Call c) {
+                    shortcutsRef = new WeakReference<>(c.self);
+                    for (long delay : new long[]{500, 2000, 6000}) MAIN.postDelayed(LockHook::checkButtons, delay);
+                }
+            });
+        } catch (Throwable t) {
+            Report.error("lock shortcut constructors", t);
+        }
+        Report.put("lock.shortcuts", "in the always-on display's plugin: left " + (fShortLeft != null) + ", right "
+                + (fShortRight != null) + "; " + ctors + " constructor and " + refresh + " refresh hook(s)");
+    }
+
     private static void buttons(ClassLoader cl) {
         Class<?> area = X.cls(BOTTOM_AREA, cl);
         if (area == null) {
@@ -748,7 +806,7 @@ final class LockHook {
             @Override
             public void after(X.Call c) {
                 if (c.self != null && (areaRef == null || areaRef.get() != c.self)) areaRef = new WeakReference<>(c.self);
-                if (!alive(leftRef) || !alive(rightRef)) checkButtons();
+                if (buttonsWanted()) checkButtons();
             }
         };
         int refresh = 0;
@@ -797,22 +855,33 @@ final class LockHook {
     static void checkButtons() {
         if (!Conf.master || !Conf.lockButtons) return;
         try {
-            Object area = areaRef != null ? areaRef.get() : null;
-            if (area != null) {
-                View l = glassButton(fLeft, fLeftBox, area), r = glassButton(fRight, fRightBox, area);
+            // Newer HyperOS: the always-on display plugin's controller has them.
+            Object shortcuts = shortcutsRef != null ? shortcutsRef.get() : null;
+            String from = "the bottom area's fields";
+            if (shortcuts != null) {
+                View l = glassButton(fShortLeft, null, shortcuts), r = glassButton(fShortRight, null, shortcuts);
                 if (l != null) leftRef = new WeakReference<>(l);
                 if (r != null) rightRef = new WeakReference<>(r);
+                if (l != null || r != null) from = "the always-on display plugin";
+            }
+            Object area = areaRef != null ? areaRef.get() : null;
+            if (area != null && (!alive(leftRef) || !alive(rightRef))) {
+                View l = glassButton(fLeft, fLeftBox, area), r = glassButton(fRight, fRightBox, area);
+                if (l != null && !alive(leftRef)) leftRef = new WeakReference<>(l);
+                if (r != null && !alive(rightRef)) rightRef = new WeakReference<>(r);
             }
             int have = (alive(leftRef) ? 1 : 0) + (alive(rightRef) ? 1 : 0);
             if (have > 0) {
-                Report.put("lock.buttons", "glass on " + have + " button(s), from the bottom area's fields");
+                Report.put("lock.buttons", "glass on " + have + " button(s), from " + from);
                 return;
             }
             // Why not: what each field holds right now.
             if (Report.on()) {
-                Report.put("lock.button_fields", area == null ? "no bottom area object caught yet"
+                Report.put("lock.button_fields", (area == null ? "no bottom area object caught yet"
                         : "left " + state(fLeft, area) + "; right " + state(fRight, area) + "; left box " + state(fLeftBox, area)
-                        + "; area view " + state(fAreaView, area));
+                        + "; area view " + state(fAreaView, area))
+                        + (shortcuts == null ? (SHORTCUT_CLASSES.isEmpty() ? "; no shortcut plugin seen" : "; shortcut plugin loaded, no controller made yet")
+                        : "; plugin left " + state(fShortLeft, shortcuts) + ", plugin right " + state(fShortRight, shortcuts)));
             }
             corners(area);
         } catch (Throwable t) {

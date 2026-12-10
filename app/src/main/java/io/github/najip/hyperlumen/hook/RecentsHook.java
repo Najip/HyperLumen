@@ -17,29 +17,34 @@ import java.util.Locale;
  * shade's clear button.
  */
 final class RecentsHook {
-    private static final String CONTAINER = "com.miui.home.recents.views.RecentsContainer";
+    /** The views that hold recents' clear button: on phones, and on tablets (HyperOS Pad). */
+    static final String[] HOLDERS = {"com.miui.home.recents.views.RecentsContainer",
+            "com.miui.home.recents.views.RecentsDecorations"};
 
     private static WeakReference<View> clearRef;
 
     static void install(ClassLoader cl) {
-        final Class<?> rc = X.cls(CONTAINER, cl);
-        if (rc == null) {
-            Report.put("home.recents", "RecentsContainer not found");
-            return;
-        }
-        Method built = X.method(rc, "onFinishInflate");
-        boolean ok = built != null && X.hook(built, new X.Hook() {
-            @Override
-            public boolean skip(Object self) {
-                return !rc.isInstance(self);        // the method may be View's own
-            }
+        StringBuilder how = new StringBuilder();
+        boolean any = false;
+        for (String name : HOLDERS) {
+            final Class<?> rc = X.cls(name, cl);
+            if (rc == null || !View.class.isAssignableFrom(rc)) continue;
+            any = true;
+            Method built = X.method(rc, "onFinishInflate");
+            if (built != null && X.hook(built, new X.Hook() {
+                @Override
+                public boolean skip(Object self) {
+                    return !rc.isInstance(self);        // the method may be View's own
+                }
 
-            @Override
-            public void after(X.Call c) {
-                container((View) c.self);
-            }
-        });
-        Report.put("home.recents", ok ? "watching" : "onFinishInflate not hooked");
+                @Override
+                public void after(X.Call c) {
+                    container((View) c.self);
+                }
+            })) how.append(rc.getSimpleName()).append(' ');
+        }
+        Report.put("home.recents", how.length() > 0 ? "watching " + how.toString().trim()
+                : any ? "onFinishInflate not hooked" : "RecentsContainer not found");
     }
 
     private static void container(final View root) {
@@ -49,7 +54,9 @@ final class RecentsHook {
             public void onGlobalLayout() {
                 // Every layout pass of the launcher's window comes through here.
                 try {
-                    if (clearRef == null || clearRef.get() == null) find(root);     // set after inflate on some builds
+                    // Set after inflate on some builds: looked for again, a limited number of
+                    // times (a ROM without the button must not pay for the search on every pass).
+                    if ((clearRef == null || clearRef.get() == null) && finds < 24) find(root);
                     HideHook.recentsLayout();
                 } catch (Throwable t) {
                     Report.error("recents layout", t);
@@ -59,7 +66,10 @@ final class RecentsHook {
     }
 
     /** The clear button: the container's own field for it, else its usual id. */
+    private static int finds;
+
     private static void find(View root) {
+        finds++;
         try {
             View clear = null, box = null;
             int best = 0;
@@ -104,7 +114,11 @@ final class RecentsHook {
                 }
             }
             if (clear == null) {
-                Report.put("home.recents_clear", "button not found; fields: " + names.toString().trim());
+                // (Not over what another holder found: a tablet has two, one of them without it.)
+                if (clearRef == null) {
+                    Report.put("home.recents_clear", "button not found in " + root.getClass().getSimpleName()
+                            + "; fields: " + names.toString().trim());
+                }
                 return;
             }
             clearRef = new WeakReference<>(clear);

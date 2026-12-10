@@ -428,7 +428,8 @@ final class Backdrop {
     private static long liveSince;
 
     private static void scheduleLive(final View root) {
-        if (!Conf.glassLive || !Conf.glassOn() || small(root) || !liveOpen(root)) {
+        // (Not with Android 13's way of taking pictures: the panel itself would be in each one.)
+        if (legacy || !Conf.glassLive || !Conf.glassOn() || small(root) || !liveOpen(root)) {
             liveSince = 0;
             return;
         }
@@ -989,13 +990,17 @@ final class Backdrop {
     private static Method bFrameScale, bExclude, bNames, bMode, bBuild, newListener, getBuffer, asBitmap, getHardwareBuffer;
 
     private static void resolveCapture() throws Exception {
-        if (bBuild != null) return;
+        if (bBuild != null || legacy) return;
         Object wm = Class.forName("android.view.WindowManagerGlobal").getMethod("getWindowManagerService").invoke(null);
         Method cap = null;
         for (Method m : wm.getClass().getMethods()) {
             if (m.getName().equals("captureDisplay") && m.getParameterTypes().length == 3) cap = m;
         }
-        if (cap == null) throw new NoSuchMethodException("captureDisplay");
+        if (cap == null) {
+            // Android 13 (HyperOS 1 on older phones): the call above came with Android 14.
+            resolveLegacy();
+            return;
+        }
         // The argument class moved between Android versions; captureDisplay itself tells us which.
         Class<?> argsClass = cap.getParameterTypes()[1];
         Class<?> outer = argsClass.getDeclaringClass();
@@ -1027,8 +1032,49 @@ final class Backdrop {
         bBuild = builderClass.getMethod("build");     // last: marks everything above as resolved
     }
 
+    // ---------------------------------------------------------------- Android 13
+    //
+    // Before Android 14, System UI takes its screenshots through SurfaceControl.captureDisplay
+    // with the display's token. That call can't leave a window out of the picture. The picture
+    // that matters is taken as a panel starts to open, while the panel is still invisible, so
+    // it comes out right all the same; a picture asked for with the panel already showing has
+    // the panel in it, faintly, and live glass is best left off there. Not tried on a device:
+    // if it doesn't work, capturing switches itself off as with any other failure, and what was
+    // tried is in Diagnostics (glass.capture_way).
+    private static volatile boolean legacy;
+    private static Method lToken, lSetSize, lBuild, lCapture, lAsBitmap;
+    private static java.lang.reflect.Constructor<?> lBuilder;
+
+    private static void resolveLegacy() throws Exception {
+        Class<?> args = Class.forName("android.view.SurfaceControl$DisplayCaptureArgs");
+        Class<?> builder = Class.forName("android.view.SurfaceControl$DisplayCaptureArgs$Builder");
+        lToken = SurfaceControl.class.getMethod("getInternalDisplayToken");
+        lBuilder = builder.getConstructor(android.os.IBinder.class);
+        lSetSize = builder.getMethod("setSize", int.class, int.class);
+        lBuild = builder.getMethod("build");
+        lCapture = SurfaceControl.class.getMethod("captureDisplay", args);
+        legacy = true;
+        Report.put("glass.capture_way", "Android 13 and older: SurfaceControl.captureDisplay (the window can't be left out)");
+    }
+
+    private static Bitmap legacyScreenshot(float frameScale) throws Exception {
+        Context c = appCtx;
+        if (c == null) return null;
+        // The whole screen, as it is turned now.
+        android.graphics.Rect all = c.getSystemService(android.view.WindowManager.class).getMaximumWindowMetrics().getBounds();
+        Object token = lToken.invoke(null);
+        if (token == null) return null;
+        Object builder = lBuilder.newInstance(token);
+        lSetSize.invoke(builder, Math.max(8, Math.round(all.width() * frameScale)), Math.max(8, Math.round(all.height() * frameScale)));
+        Object buffer = lCapture.invoke(null, lBuild.invoke(builder));
+        if (buffer == null) return null;
+        if (lAsBitmap == null) lAsBitmap = buffer.getClass().getMethod("asBitmap");
+        return (Bitmap) lAsBitmap.invoke(buffer);
+    }
+
     private static Bitmap screenshot(int display, SurfaceControl exclude, float frameScale, String[] names) throws Exception {
         resolveCapture();
+        if (legacy) return legacyScreenshot(frameScale);
         Object builder = builderNew.newInstance();
         bFrameScale.invoke(builder, frameScale);
         bExclude.invoke(builder, (Object) (exclude != null ? new SurfaceControl[]{exclude} : new SurfaceControl[0]));

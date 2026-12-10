@@ -57,6 +57,7 @@ final class NotifHook {
                 roleView = null;
                 if (c.args.length != 1 || !(c.args[0] instanceof Canvas)) return;
                 View v = (View) c.self;
+                if (systemGlass(v)) return;         // HyperOS 4's own card: left exactly as it is
                 if (!cards()) return;
                 int role = role(v);
                 // Worked out once for this draw: the card's own drawing comes next, then ours
@@ -141,7 +142,23 @@ final class NotifHook {
         };
     }
 
+    /** A card has been found to have HyperOS's own glass (it then holds for all of them). */
+    private static boolean systemGlassSeen;
+
+    /** HyperOS 4 draws this card as glass itself (the card's view, its row, or what they sit in). */
+    private static boolean systemGlass(View bg) {
+        if (!NativeGlass.active() || !NativeGlass.covers(bg)) return false;
+        systemGlassSeen = true;
+        return true;
+    }
+
+    /** For LockHook: notification cards are HyperOS's own glass here, so none of ours is drawn on them. */
+    static boolean systemGlassCards() {
+        return systemGlassSeen && NativeGlass.active();
+    }
+
     private static void draw(View v, Canvas c) throws Exception {
+        if (systemGlass(v)) return;
         float dp = v.getResources().getDisplayMetrics().density;
         int actual = intOf(fActualHeight, v, v.getHeight());
         if (actual <= 0) actual = v.getHeight();

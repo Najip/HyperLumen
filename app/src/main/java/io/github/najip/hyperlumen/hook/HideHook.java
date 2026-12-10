@@ -27,21 +27,27 @@ final class HideHook {
     private static boolean clearHidden;
 
     static void installHome(ClassLoader cl) {
-        Class<?> rc = X.cls("com.miui.home.recents.views.RecentsContainer", cl);
-        // HyperOS asks itself whether the clear button's box should show: answer no.
-        Method m = rc != null ? X.method(rc, "isClearContainerVisible") : null;
-        boolean ok = m != null && m.getReturnType() == boolean.class && X.hook(m, new X.Hook() {
-            @Override
-            public boolean skip(Object self) {
-                return !Conf.master || !Conf.hideRecentsClear;
-            }
+        // HyperOS asks itself whether the clear button's box should show: answer no. Phones
+        // keep that question in RecentsContainer, tablets in RecentsDecorations.
+        StringBuilder where = new StringBuilder();
+        for (String name : RecentsHook.HOLDERS) {
+            Class<?> rc = X.cls(name, cl);
+            Method m = rc != null ? X.method(rc, "isClearContainerVisible") : null;
+            if (m == null || m.getReturnType() != boolean.class || !X.hook(m, new X.Hook() {
+                @Override
+                public boolean skip(Object self) {
+                    return !Conf.master || !Conf.hideRecentsClear;
+                }
 
-            @Override
-            public void before(X.Call c) {
-                c.setResult(false);
-            }
-        });
-        Report.put("hide.recents_clear", ok ? "through isClearContainerVisible, and the view itself" : "through the view itself");
+                @Override
+                public void before(X.Call c) {
+                    c.setResult(false);
+                }
+            })) continue;
+            where.append(rc.getSimpleName()).append(' ');
+        }
+        Report.put("hide.recents_clear", where.length() > 0
+                ? "through isClearContainerVisible (" + where.toString().trim() + "), and the view itself" : "through the view itself");
         Conf.onChange(HideHook::recentsLayout);
     }
 

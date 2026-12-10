@@ -239,7 +239,8 @@ final class CcHook {
             Object icon = fIcon.get(tile);
             if (!(icon instanceof android.widget.ImageView)) return;
             float prog = fProgress != null ? fProgress.getFloat(tile) : 0f;
-            boolean glass = Conf.glassOn() && Conf.cc;
+            // (A button HyperOS 4 draws as glass itself keeps its own circle, like with glass off.)
+            boolean glass = Conf.glassOn() && Conf.cc && !NativeGlass.covers(tile);
             boolean hide = glass && prog < 0.5f;
             android.graphics.drawable.Drawable d = ((android.widget.ImageView) icon).getDrawable();
             if (d instanceof android.graphics.drawable.LayerDrawable
@@ -358,12 +359,14 @@ final class CcHook {
             ArrayList<?> list = LAST_BLEND.get(v);
             if (list != null) g.setTint(onColour(list));
         }
-        boolean want = Conf.glassOn() && Conf.cc && g != null && g.drawn() && (Conf.glassTest || g.tintAlpha() < 80);
+        boolean want = Conf.glassOn() && Conf.cc && g != null && g.drawn() && (Conf.glassTest || g.tintAlpha() < 80)
+                && !NativeGlass.covers(v);
         if (want && !CLEARED.containsKey(v)) clearMi(v);
         else if (!want && CLEARED.containsKey(v)) restoreMi(v);
     }
 
-    private static void syncAll() {
+    /** Main thread: every blended piece's layer is brought in line with the settings again. */
+    static void syncAll() {
         for (View v : new ArrayList<>(LAST_BLEND.keySet())) if (v != null) syncMiBlur(v);
     }
 
@@ -590,16 +593,41 @@ final class CcHook {
             @Override
             public void after(X.Call c) {
                 Object path = c.args.length > 0 ? c.args[0] : null;
-                if (!(path instanceof String)) return;
+                if (!(path instanceof String) || !(c.self instanceof ClassLoader)) return;
                 String p = (String) path;
-                if (!p.contains("SystemUIPlugin") && !p.contains("miui.systemui.plugin")) return;
                 ClassLoader cl = (ClassLoader) c.self;
+                seenLoader(p);
+                // Other plugins System UI loads have pieces of ours too (the lock screen's
+                // corner buttons live in the always-on display's on newer HyperOS).
+                LockHook.plugin(cl);
+                if (!p.contains("SystemUIPlugin") && !p.contains("miui.systemui.plugin")) return;
                 if (X.cls("miui.systemui.controlcenter.qs.tileview.QSTileItemIconView", cl) == null) return;
                 // The path may list several APKs; the first one is the plugin.
                 String apk = p.split(java.io.File.pathSeparator)[0];
                 install(cl, apk);
             }
         });
+    }
+
+    private static final StringBuilder LOADERS = new StringBuilder();
+
+    /**
+     * Diagnostics: which of the system's own packages System UI loads code from (its plugins),
+     * by file name. On a ROM that keeps something in another plugin, this says where to look.
+     * Only files on the system's own partitions are named: never an app the user installed.
+     */
+    private static synchronized void seenLoader(String path) {
+        try {
+            for (String one : path.split(java.io.File.pathSeparator)) {
+                if (!one.startsWith("/system") && !one.startsWith("/product") && !one.startsWith("/vendor")
+                        && !one.startsWith("/apex") && !one.startsWith("/odm") && !one.startsWith("/mi_ext")) continue;
+                String name = one.substring(one.lastIndexOf('/') + 1);
+                if (name.isEmpty() || LOADERS.indexOf(name) >= 0 || LOADERS.length() > 340) continue;
+                LOADERS.append(name).append(' ');
+                Report.put("plugins.loaded", LOADERS.toString().trim());
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     private CcHook() {
