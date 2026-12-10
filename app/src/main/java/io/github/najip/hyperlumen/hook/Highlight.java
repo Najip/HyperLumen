@@ -779,15 +779,23 @@ final class Highlight {
         //     spring of its own, like HyperOS's.
         //   - Opening, the spring is about twice as quick as the icons' own: the panel is in
         //     place before they land in it.
-        //   - Closing, it is a little slower than theirs (0.24 s, as measured), so the icons
-        //     are inside it all the way back, and it fades into the icon's plate at the end.
+        //   - Closing, it is about as quick as theirs (0.24 s, as measured), and the icons
+        //     stay inside it all the way back.
+        //   - Near the icon it fades (see dissolve()). The icon's plate is glass too, with a lit
+        //     edge of its own: a panel still a little bigger than it, a few frames behind,
+        //     showed as a second rim around the icon at the end of every closing (seen in a
+        //     screen recording on HyperOS 3, frame by frame). Now the panel is gone by the
+        //     time it gets that close, and the plate alone lands. Opening, the same at the
+        //     start: the panel comes out of the plate rather than drawing a rim beside it.
         //   - Once open, it is the shape around the icons where the layout has them, placed
         //     as the folder's view is on screen, and as visible as the icons are. A look
         //     before every frame (Highlight.panelWatch) has it drawn again when that changes.
         //
         // Where no folder icon is found (another launcher version), it grows from its own
         // middle and fades in, as it always did.
-        private static final float OPEN_RESPONSE = 0.14f, CLOSE_RESPONSE = 0.28f;
+        private static final float OPEN_RESPONSE = 0.14f, CLOSE_RESPONSE = 0.25f;
+        /** Between these two points of the flight the panel dissolves into the icon's plate. */
+        private static final float DISSOLVE_FROM = 0.04f, DISSOLVE_TO = 0.32f;
         /** After this long an opening is over: the panel follows the real icons from here. */
         private static final long SETTLE_MS = 450, BLEND_MS = 120;
         long panelOpenAt;
@@ -796,8 +804,7 @@ final class Highlight {
         /** The flight: 0 = in the folder's icon, 1 = open. A critically damped spring from (pFrom, pVel) to pTo. */
         private float pFrom, pVel, pTo, pOmega = 1f;
         private long pAt;
-        /** This flight began with no panel on screen: it fades in over its first frames. */
-        private boolean pFade;
+
         private float panelA;
         boolean panelFlying;
         /** The panel was drawn (not empty, not see-through) the last time its shape was worked out. */
@@ -850,7 +857,6 @@ final class Highlight {
             pTo = open ? 1f : 0f;
             pOmega = (float) (2 * Math.PI / (open ? OPEN_RESPONSE : CLOSE_RESPONSE));
             pAt = now;
-            pFade = open && pFrom < 0.05f;
         }
 
         /** Once per drawn frame, before the shape is worked out. */
@@ -1039,8 +1045,7 @@ final class Highlight {
             boolean fromIcon = found != 0 || !iconKept.isEmpty();
             if (closing) {
                 panelFlying = p > 0.002f && now - panelCloseAt < 1500;
-                // Into the icon's plate at the end (that one is glass too), and then gone.
-                panelA = !panelFlying ? 0f : fromIcon ? Math.min(1f, p / 0.08f) : p;
+                panelA = !panelFlying ? 0f : fromIcon ? dissolve(p) : p;
                 if (!panelFlying && !backSaid) {
                     backSaid = true;
                     Report.event("folder: panel back in the icon, " + (now - panelCloseAt) + " ms after the close signal");
@@ -1049,14 +1054,19 @@ final class Highlight {
                 panelFlying = true;
                 // The icon may not be in its place on the very first frame: nothing for a
                 // moment rather than a panel in the wrong one.
-                panelA = !fromIcon && now - pAt < 50 ? 0f
-                        : (pFade ? Math.min(1f, (now - pAt) / 60f) : 1f) * (fromIcon ? 1f : p);
+                panelA = !fromIcon && now - pAt < 50 ? 0f : fromIcon ? dissolve(p) : p;
                 if (!copySaid && now - pAt > 60) {
                     copySaid = true;
                     describeCopy((android.view.ViewGroup) layer, content, dp);
                 }
             }
             return iconRadius + (restRadius - iconRadius) * p;
+        }
+
+        /** How solid the panel is at point p of its flight: none in the icon, fully from DISSOLVE_TO on. */
+        private static float dissolve(float p) {
+            float x = Math.max(0f, Math.min(1f, (p - DISSOLVE_FROM) / (DISSOLVE_TO - DISSOLVE_FROM)));
+            return x * x * (3f - 2f * x);
         }
 
         private static void lerp(RectF a, RectF b, float t, RectF out) {
