@@ -1247,9 +1247,10 @@ public final class SettingsActivity extends Activity {
     private void updatesCard() {
         LinearLayout up = card("Updates");
         up.addView(note("Gets the newest build from GitHub, checks it and installs it with root. The app then opens again and asks to restart System UI and the launcher. "
-                + "The repo is private: paste a fine-grained token with read-only Contents access to " + Updater.REPO + "."));
+                + "No token is needed while the repo is public. Only if it goes private: paste a fine-grained token with read-only "
+                + "Contents access to " + Updater.REPO + "."));
         final EditText tok = new EditText(this);
-        tok.setHint("GitHub token (github_pat_...)");
+        tok.setHint("GitHub token, optional (github_pat_...)");
         tok.setSingleLine(true);
         tok.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         tok.setText(Updater.token(this));

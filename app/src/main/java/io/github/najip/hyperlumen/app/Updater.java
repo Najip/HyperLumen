@@ -31,9 +31,10 @@ import java.util.zip.ZipFile;
  * writes the download's lines, the root installer appends its own, and since installing
  * replaces this app mid-way, the file is also how the reopened app learns how it ended.
  *
- * The repo is private, so GitHub's API needs a token: a fine-grained personal access token with
- * read-only "Contents" (and "Metadata") on this repo only. It's kept in this app's own private
- * storage, never in the settings shared with System UI.
+ * The repo is public (since 2026-12-13): GitHub's API answers without a token, up to 60 requests
+ * an hour, and no token is sent when none is set. Should it be private again, a fine-grained
+ * personal access token with read-only "Contents" (and "Metadata") on this repo only is needed.
+ * It's kept in this app's own private storage, never in the settings shared with System UI.
  *
  * Three channels, as in RKP-Mfr-Auto-Match and OhMyKeymint-webui-addon:
  *   ci       canary: the rolling pre-release of main, tag vX.Y.Z-canary-<commit>-b<run> (every push)
