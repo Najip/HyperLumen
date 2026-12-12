@@ -24,6 +24,7 @@ final class HomeHook {
         folders(cl, apk);
         dock(cl);
         launcher(cl, apk);
+        DragGlass.install(cl);
     }
 
     private static void folders(ClassLoader cl, String apk) {

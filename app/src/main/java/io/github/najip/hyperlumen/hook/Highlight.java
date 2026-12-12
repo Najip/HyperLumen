@@ -144,6 +144,12 @@ final class Highlight {
         return TRACKED.containsKey(v);
     }
 
+    /** v is a folder icon's plate with our glass (see the plate section of RimDrawable). */
+    static boolean isPlate(View v) {
+        Spec s = TRACKED.get(v);
+        return s != null && s.kind == FOLDER && v instanceof ImageView;
+    }
+
     /** v is one of ours and its kind is switched on. */
     static boolean on(View v) {
         Spec s = TRACKED.get(v);
@@ -643,7 +649,16 @@ final class Highlight {
                 // not a hole through them to the home screen (see Layered).
                 if (glassDrawn && kind == CLEAR) Layered.under(v, c, box, radius, sx, sy);
             }
-            if (isPlate) plate((ImageView) v, glassDrawn);
+            if (isPlate) {
+                // A folder being dragged (DragGlass): its glass stays, and on Premium it shows the
+                // icons it passes over, not just the wallpaper.
+                View drag = DragGlass.dragOf(v);
+                if (drag != null) {
+                    DragGlass.drawn(drag, v, c, glassDrawn);
+                    if (glassDrawn && Conf.tier >= 2) Layered.behind(v, drag, c, box, radius, sx, sy, g.alpha);
+                }
+                plate((ImageView) v, glassDrawn);
+            }
         }
 
         // ---------------------------------------------------------------- folder icon's plate

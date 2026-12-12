@@ -839,7 +839,8 @@ public final class SettingsActivity extends Activity {
         return choice(Prefs.TIER, Prefs.TIER_DEF, new String[]{"Efficient", "Balanced", "Premium"}, new String[]{
                 "Only HyperOS's own edge, or a simple line where it has none. Lowest power. No liquid glass.",
                 "Adds liquid glass, a GPU-shaded rim light and a soft sheen. Recommended.",
-                "Stronger colour split in the glass, a brighter glow under your finger, and tilt light on the launcher."});
+                "Stronger colour split in the glass, a brighter glow under your finger, tilt light on the launcher, "
+                        + "and a dragged folder's glass shows the icons it passes over."});
     }
 
     /** Pick one of a few named options (stored as its index), with the chosen one's description underneath. */
@@ -1731,6 +1732,7 @@ public final class SettingsActivity extends Activity {
         if (home && !homeNo) {
             found(b, "Folder icons", st.getString("home.home.folder", null), "hooked");
             found(b, "Opened folder's panel", st.getString("home.home.folder_panel", null), "panel in", "panel on", "watching");
+            found(b, "Glass on a dragged folder", st.getString("home.home.drag", null), "hooked");
             found(b, "Dock", st.getString("home.home.dock_class", null), "hooked");
             found(b, "Recents clear button", st.getString("home.home.recents", null), "watching");
             found(b, "App open and close motion", st.getString("home.home.motion", null), "hooked");

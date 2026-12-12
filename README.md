@@ -25,7 +25,8 @@ glass can be drawn, and only there: see [Which ROMs it runs on](#which-roms-it-r
 - **Efficient**: HyperOS's own native stroke (drawn by the system, free). Where the ROM has none,
   a plain gradient line. No liquid glass.
 - **Balanced** (default): liquid glass, a GPU-shaded rim light and a soft sheen (AGSL).
-- **Premium**: stronger colour split and a glow that follows your finger on tiles and folders.
+- **Premium**: stronger colour split, a glow that follows your finger on tiles and folders, and
+  a dragged folder's glass that shows the icons it passes over.
 
 Liquid glass takes one small, blurred picture of what's behind as a panel opens and reuses it
 until the panel closes. Nothing runs while it's closed. "Live glass" (off by default) keeps

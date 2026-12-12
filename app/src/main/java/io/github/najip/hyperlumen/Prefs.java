@@ -20,7 +20,8 @@ public final class Prefs {
     // Quality tier: how much GPU work we allow on top of what HyperOS already does.
     //  0 = Efficient: only HyperOS's own native stroke/blur (almost free).
     //  1 = Balanced:  + our AGSL rim light where HyperOS has none, + specular sheen.
-    //  2 = Premium:   + touch glow and stronger sheen.
+    //  2 = Premium:   + touch glow and stronger sheen, and a dragged folder's glass shows the
+    //                   icons under it (Layered.behind).
     // Liquid glass (lens edges, see hook/GlassLayer) runs on Balanced and Premium.
     public static final String TIER = "tier";
     public static final int TIER_DEF = 1;
